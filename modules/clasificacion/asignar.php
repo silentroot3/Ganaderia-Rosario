@@ -8,6 +8,7 @@
 require_once __DIR__ . '/../../includes/config.php';
 require_once __DIR__ . '/../../includes/asignacion_corrales.php';
 require_once __DIR__ . '/../../includes/alertas_lib.php';
+require_once __DIR__ . '/../../includes/ui.php';
 
 if (!isset($_SESSION['user_id'])) {
     header('Location: ' . BASE_URL . '/login');
@@ -42,11 +43,16 @@ $urlVolver = $volver === 'corral' && $bovino['corral_id']
     : BASE_URL . '/clasificacion';
 $categorias = categoriasPorSexo($bovino['sexo']);
 $enHospital = (bool)$bovino['en_hospital'];
-// Llego enfermo y aun no pasa por el hospital: se sugiere enviarlo a veterinaria
+// Llego enfermo y aun no pasa por cuarentena: se sugiere enviarlo a veterinaria
 $pendienteVet = $bovino['llego_enfermo'] && !$bovino['fecha_entrada_hospital'] && !$enHospital;
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Token de seguridad: el formulario debe venir de esta misma pagina
+    if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
+        header('Location: ' . strtok($_SERVER['REQUEST_URI'], '#') . (strpos($_SERVER['REQUEST_URI'], '?') !== false ? '&' : '?') . 'msg=' . urlencode('La pagina habia expirado. Revisa los datos y vuelve a intentarlo.'));
+        exit;
+    }
     try {
         $categoria = $_POST['categoria'] ?? '';
         $edad = (int)($_POST['edad_meses'] ?? 0);
@@ -57,28 +63,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!isset($categorias[$categoria])) throw new Exception('Elige la categoria del bovino');
         if ($peso <= 0) throw new Exception('Captura el peso actual');
 
+        // La edad avanza sola desde que llego; solo si el clasificador la corrige se toma hoy como nueva referencia
+        $edadHoy = edadMesesHoy($bovino['edad_meses'], $bovino['fecha_edad']);
+        $corrigeEdad = $edad > 0 && $edad !== $edadHoy;
+        $nuevoCastrado = $categoria === 'Novillo' ? 1 : 0;
+        // La categoria tiene que corresponder a su edad (ej. uno de 30 meses no puede ser Becerro)
+        if ($m = errorCategoriaEdad($categoria, $corrigeEdad ? $edad : $edadHoy)) {
+            throw new Exception(ucfirst($m) . '. Revisa la categoria o corrige la edad.');
+        }
+
+        // Reglas del corral destino: novillos y toretes no se juntan; aviso si es mucho mas chico que los del corral
+        if (!$enHospital && $destino !== 'vet' && (int)$destino) {
+            $st = $db->prepare("SELECT * FROM corrales WHERE id = ?");
+            $st->execute([(int)$destino]);
+            if ($cd = $st->fetch(PDO::FETCH_ASSOC)) {
+                $bx = ['castrado' => $nuevoCastrado, 'categoria' => $categoria,
+                       'edad_meses' => $corrigeEdad ? $edad : $bovino['edad_meses'], 'fecha_edad' => $corrigeEdad ? date('Y-m-d') : $bovino['fecha_edad']] + $bovino;
+                if ($m = errorMezclaCastrados($db, $bx, $cd)) throw new Exception($m);
+                if ((int)$cd['id'] !== (int)$bovino['corral_id'] && ($av = avisoEdadCorral($db, $bx, $cd)) && empty($_POST['confirmar_edad'])) {
+                    $avisoEdadPost = $av;
+                    throw new Exception($av . ' Si de todas formas quieres moverlo, marca la casilla de confirmacion.');
+                }
+            }
+        }
+
         $db->beginTransaction();
 
-        $db->prepare("UPDATE bovinos SET categoria = ?, castrado = ?, edad_meses = ? WHERE id = ?")
-           ->execute([$categoria, $categoria === 'Novillo' ? 1 : 0, $edad ?: $bovino['edad_meses'], $bovino_id]);
+        $db->prepare("UPDATE bovinos SET categoria = ?, castrado = ?, edad_meses = ?, fecha_edad = ? WHERE id = ?")
+           ->execute([$categoria, $nuevoCastrado, $corrigeEdad ? $edad : $bovino['edad_meses'],
+                      $corrigeEdad ? date('Y-m-d') : $bovino['fecha_edad'], $bovino_id]);
 
         if (abs($peso - (float)$bovino['peso_actual']) >= 0.1) {
-            registrarPesaje($db, $bovino_id, $peso, $_SESSION['user_id'], 'Actualizado por clasificacion');
+            $destinoPesaje = !$enHospital && $destino !== 'vet' && (int)$destino !== (int)$bovino['corral_id'] ? ((int)$destino ?: null) : null;
+            registrarPesaje($db, $bovino_id, $peso, $_SESSION['user_id'], 'Actualizado por clasificacion', [
+                'corral_id' => $bovino['corral_id'] ? (int)$bovino['corral_id'] : null, 'corral_destino_id' => $destinoPesaje,
+                'categoria_anterior' => $bovino['categoria'], 'categoria_nueva' => $categoria,
+            ]);
         }
 
         $mensaje = 'Datos del bovino actualizados.';
         $esClasificacion = !empty($bovino['es_recepcion']) || !$bovino['corral_id'];
 
         if ($enHospital) {
-            // En hospital solo se editan datos; el veterinario decide la salida
+            // En cuarentena solo se editan datos; el veterinario decide la salida
         } elseif ($destino === 'vet') {
             $motivoVet = in_array($_POST['motivo_vet'] ?? '', MOTIVOS_VET, true) ? $_POST['motivo_vet'] : '';
             if ($motivoVet === '') throw new Exception('Elige el motivo para veterinaria');
-            $hospital = $db->query("
-                SELECT * FROM corrales WHERE es_hospital = 1 AND estado != 'Mantenimiento'
-                  AND ocupacion_actual < capacidad_maxima ORDER BY ocupacion_actual, id LIMIT 1
-            ")->fetch(PDO::FETCH_ASSOC);
-            if (!$hospital) throw new Exception('No hay hospital con espacio disponible');
+            $hospital = corralCuarentena($db, $bovino['sexo']);   // cuarentena del mismo sexo
+            if (!$hospital) throw new Exception('No hay corral de cuarentena con espacio disponible');
 
             moverBovinoACorral($db, $bovino_id, $hospital['id'], $_SESSION['user_id'], 'hospital',
                 "Clasificado como $categoria y enviado a veterinaria: $motivoVet" . ($motivo ? " ($motivo)" : ''), false);
@@ -110,7 +142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $db->prepare("INSERT INTO clasificaciones (bovino_id, sexo, peso, edad_meses, usuario_id) VALUES (?, ?, ?, ?, ?)")
-           ->execute([$bovino_id, $bovino['sexo'], $peso, $edad ?: $bovino['edad_meses'], $_SESSION['user_id']]);
+           ->execute([$bovino_id, $bovino['sexo'], $peso, $corrigeEdad ? $edad : $edadHoy, $_SESSION['user_id']]);
 
         $db->commit();
 
@@ -139,7 +171,21 @@ $stmt = $db->prepare("
 $stmt->execute([(int)$bovino['corral_id'], (int)$bovino['corral_id'], $bovino['sexo'], $pesoRef]);
 $corralesDisponibles = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-$catSel = $_POST['categoria'] ?? (isset($categorias[$bovino['categoria']]) ? $bovino['categoria'] : '');
+$edadHoyVista = edadMesesHoy($bovino['edad_meses'], $bovino['fecha_edad']);
+$catSugerida = categoriaSugeridaHoy($bovino['sexo'], $bovino['castrado'], $bovino['edad_meses'], $bovino['fecha_edad'], $pesoRef);
+$catSel = $_POST['categoria'] ?? (isset($categorias[$bovino['categoria']]) ? $bovino['categoria'] : (isset($categorias[$catSugerida]) ? $catSugerida : ''));
+// Si la que tiene ya no corresponde a su edad, se propone la que le toca
+if (!isset($_POST['categoria']) && $catSel && !categoriaValidaPorEdad($catSel, $edadHoyVista)) {
+    $catSel = isset($categorias[$catSugerida]) ? $catSugerida : '';
+}
+// Reglas de cada corral para este bovino (con su categoria actual)
+$reglasCorral = [];
+foreach ($corralesDisponibles as $c) {
+    $reglasCorral[$c['id']] = [
+        'castrado' => errorMezclaCastrados($db, $bovino, $c),
+        'edad' => (int)$c['id'] !== (int)$bovino['corral_id'] ? avisoEdadCorral($db, $bovino, $c) : null,
+    ];
+}
 $destinoSel = $_POST['destino'] ?? ($pendienteVet ? 'vet' : ($bovino['es_recepcion'] ? '' : (string)$bovino['corral_id']));
 $motivoVetSel = $_POST['motivo_vet'] ?? (in_array($bovino['motivo_llegada'], MOTIVOS_VET, true) ? $bovino['motivo_llegada'] : '');
 $sinClasificar = ($bovino['categoria'] ?? 'Sin clasificar') === 'Sin clasificar';
@@ -182,9 +228,10 @@ require_once __DIR__ . '/../../includes/header.php';
         <?php foreach ([
             'Sexo' => $bovino['sexo'] === 'M' ? 'Macho' : 'Hembra',
             'Categoria actual' => $bovino['categoria'] ?? '-',
+            'Edad hoy' => $edadHoyVista !== null ? $edadHoyVista . ' meses' . ((int)$bovino['edad_meses'] !== $edadHoyVista ? ' (llegó con ' . (int)$bovino['edad_meses'] . ')' : '') : '-',
             'Peso de entrada' => $bovino['peso_entrada'] ? number_format($bovino['peso_entrada'], 1) . ' kg' : '-',
             'Peso actual' => $bovino['peso_actual'] ? number_format($bovino['peso_actual'], 1) . ' kg' : '-',
-            'Corral actual' => ($bovino['corral_nombre'] ?? 'Sin corral') . ($enHospital ? ' (hospital)' : ''),
+            'Corral actual' => ($bovino['corral_nombre'] ?? 'Sin corral') . ($enHospital ? ' (cuarentena)' : ''),
         ] as $k => $v): ?>
         <div>
             <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;"><?= $k ?></div>
@@ -194,24 +241,53 @@ require_once __DIR__ . '/../../includes/header.php';
     </div>
 
     <form method="POST" style="padding: 30px;">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
 
         <h3 style="margin-bottom: 15px; color: #0b4f86; border-bottom: 2px solid #0b4f86; padding-bottom: 10px;">1. Categoria</h3>
+        <?php if ($catSugerida !== 'Sin clasificar' && $catSugerida !== $bovino['categoria'] && !$sinClasificar): ?>
+            <div class="alert alert-info" style="margin-bottom: 15px;">Por su edad de hoy (<?= (int)$edadHoyVista ?> meses) ya le corresponde <strong><?= h($catSugerida) ?></strong>.</div>
+        <?php endif; ?>
         <div class="cl-cats">
-            <?php foreach ($categorias as $cat => $guia): ?>
+            <?php foreach ($categorias as $cat => $guia): [$eMin, $eMax] = RANGOS_EDAD_CATEGORIA[$cat] ?? [null, null]; ?>
             <label class="cl-cat">
-                <input type="radio" name="categoria" value="<?= $cat ?>" required <?= $catSel === $cat ? 'checked' : '' ?>>
+                <input type="radio" name="categoria" value="<?= $cat ?>" required <?= $catSel === $cat ? 'checked' : '' ?>
+                       data-min="<?= $eMin ?? '' ?>" data-max="<?= $eMax ?? '' ?>">
                 <strong><?= $cat ?></strong>
                 <div style="font-size: 0.8rem; color: var(--tenue); margin-top: 4px;"><?= $guia ?></div>
+                <div class="cl-no-edad">No corresponde a su edad</div>
             </label>
             <?php endforeach; ?>
         </div>
+        <style>
+        .cl-no-edad { display:none; font-size:0.75rem; color:#dc3545; font-weight:600; margin-top:4px; }
+        .cl-cat:has(input:disabled) { opacity:.45; cursor:not-allowed; }
+        .cl-cat:has(input:disabled) .cl-no-edad { display:block; }
+        </style>
 
         <h3 style="margin-bottom: 15px; color: #0b4f86; border-bottom: 2px solid #0b4f86; padding-bottom: 10px;">2. Datos actuales</h3>
         <div class="cl-datos">
             <div>
-                <label>Edad (meses)</label>
-                <input type="number" name="edad_meses" min="0" value="<?= htmlspecialchars($_POST['edad_meses'] ?? $bovino['edad_meses'] ?? '') ?>">
+                <label>Edad hoy (meses)</label>
+                <input type="number" name="edad_meses" id="edadMeses" min="0" value="<?= htmlspecialchars($_POST['edad_meses'] ?? $edadHoyVista ?? '') ?>">
+                <small style="color: var(--tenue);">Sube sola con los días en el rancho. Cámbiala solo si está mal.</small>
             </div>
+            <script>
+            // Solo se pueden elegir las categorias que corresponden a la edad
+            (function () {
+                var edad = document.getElementById('edadMeses');
+                function revisar() {
+                    var m = parseInt(edad.value, 10);
+                    document.querySelectorAll('input[name=categoria]').forEach(function (r) {
+                        var min = r.dataset.min === '' ? null : +r.dataset.min, max = r.dataset.max === '' ? null : +r.dataset.max;
+                        var ok = !(m > 0) || ((min === null || m >= min) && (max === null || m <= max));
+                        r.disabled = !ok;
+                        if (!ok && r.checked) r.checked = false;
+                    });
+                }
+                edad.addEventListener('input', revisar);
+                revisar();
+            })();
+            </script>
             <div>
                 <label>Peso actual (kg) *</label>
                 <input type="number" name="peso_actual" min="1" step="0.1" required
@@ -223,12 +299,12 @@ require_once __DIR__ . '/../../includes/header.php';
         <h3 style="margin-bottom: 15px; color: #0b4f86; border-bottom: 2px solid #0b4f86; padding-bottom: 10px;">3. Destino</h3>
 
         <?php if ($enHospital): ?>
-            <div class="alert alert-info" style="margin-bottom: 20px;">Esta en el hospital: solo se actualizan sus datos. El veterinario decide a que corral sale.</div>
+            <div class="alert alert-info" style="margin-bottom: 20px;">Esta en cuarentena: solo se actualizan sus datos. El veterinario decide a que corral sale.</div>
         <?php else: ?>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 20px;">
             <label class="cl-corral" style="padding: 14px; background: var(--f-rojo); border-radius: 8px; border: 2px solid #dc3545; cursor: pointer; display: block;">
                 <input type="radio" name="destino" value="vet" required <?= $destinoSel === 'vet' ? 'checked' : '' ?> style="margin-right: 8px;">
-                <strong style="font-size: 1.05rem; color: #dc3545;">Veterinaria (hospital)</strong>
+                <strong style="font-size: 1.05rem; color: #dc3545;">Veterinaria (cuarentena)</strong>
                 <select name="motivo_vet" style="width: 100%; margin-top: 8px; padding: 6px; border: 1px solid #dc3545; border-radius: 4px;">
                     <option value="">-- Motivo --</option>
                     <?php foreach (MOTIVOS_VET as $m): ?>
@@ -246,7 +322,8 @@ require_once __DIR__ . '/../../includes/header.php';
                 $esActual = $c['id'] == $bovino['corral_id'];
             ?>
             <label class="cl-corral" style="padding: 14px; background: <?= $esAdecuado ? 'var(--f-verde)' : 'var(--suave)' ?>; border-radius: 8px; border: 2px solid <?= $esAdecuado ? '#28a745' : 'var(--linea)' ?>; cursor: pointer; display: block;">
-                <input type="radio" name="destino" value="<?= $c['id'] ?>" required <?= $destinoSel === (string)$c['id'] ? 'checked' : '' ?> style="margin-right: 8px;">
+                <input type="radio" name="destino" value="<?= $c['id'] ?>" required <?= $destinoSel === (string)$c['id'] ? 'checked' : '' ?> style="margin-right: 8px;"
+                       data-aviso-edad="<?= h($reglasCorral[$c['id']]['edad'] ?? '') ?>">
                 <strong style="font-size: 1.05rem;"><?= htmlspecialchars($c['nombre']) ?></strong>
                 <?php if ($esActual): ?><small style="color: var(--tenue);">(actual, sin mover)</small><?php endif; ?>
                 <div style="font-size: 0.82rem; color: var(--tenue); margin-top: 6px;">
@@ -264,7 +341,12 @@ require_once __DIR__ . '/../../includes/header.php';
                         <div style="width: <?= $porcentaje ?>%; height: 100%; background: <?= $porcentaje >= 90 ? '#dc3545' : '#28a745' ?>;"></div>
                     </div>
                 </div>
-                <?php if ($esAdecuado): ?>
+                <?php $rg = $reglasCorral[$c['id']] ?? []; ?>
+                <?php if (!empty($rg['castrado'])): ?>
+                    <div style="font-size: 0.75rem; color: #dc3545; font-weight: 600; margin-top: 6px;"><?= $bovino['castrado'] ? 'Tiene toretes: no mezclar con novillos' : 'Es de novillos: no mezclar con enteros' ?></div>
+                <?php elseif (!empty($rg['edad'])): ?>
+                    <div style="font-size: 0.75rem; color: #b26a00; font-weight: 600; margin-top: 6px;">Animales más grandes: se puede, pero hay que confirmar</div>
+                <?php elseif ($esAdecuado): ?>
                     <div style="font-size: 0.75rem; color: #28a745; font-weight: 600; margin-top: 6px;">Coincide en sexo y peso</div>
                 <?php elseif (!$coincideSexo): ?>
                     <div style="font-size: 0.75rem; color: #b26a00; font-weight: 600; margin-top: 6px;">Otro sexo</div>
@@ -273,6 +355,26 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php endforeach; ?>
         </div>
         <?php endif; ?>
+
+        <!-- Aviso de edad: aparece en cuanto se elige un corral con animales mas grandes -->
+        <label id="avisoEdadBox" class="alert alert-error" style="display:flex;gap:10px;align-items:flex-start;margin-bottom:20px;cursor:pointer;" <?= empty($avisoEdadPost) ? 'hidden' : '' ?>>
+            <input type="checkbox" name="confirmar_edad" value="1" id="confirmarEdad" style="margin-top:3px;transform:scale(1.3);">
+            <span><strong>Moverlo de todas formas.</strong> <span id="avisoEdadTxt"><?= h($avisoEdadPost ?? '') ?></span></span>
+        </label>
+        <script>
+        (function () {
+            var box = document.getElementById('avisoEdadBox'), txt = document.getElementById('avisoEdadTxt'), chk = document.getElementById('confirmarEdad');
+            function revisar() {
+                var r = document.querySelector('input[name=destino]:checked');
+                var av = r ? (r.getAttribute('data-aviso-edad') || '') : '';
+                box.hidden = !av;
+                chk.required = !!av;
+                if (av) txt.textContent = av; else chk.checked = false;
+            }
+            document.querySelectorAll('input[name=destino]').forEach(function (r) { r.addEventListener('change', revisar); });
+            revisar();
+        })();
+        </script>
 
         <div style="margin-bottom: 20px;">
             <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">Nota (opcional)</label>

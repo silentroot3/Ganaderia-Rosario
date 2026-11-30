@@ -1,7 +1,7 @@
 <?php
 // ============================================
 // ALIMENTACION - Entradas de alimento (compras)
-// De donde vino, cuanto entro, cuanto costo; y resumen comprado vs. consumido.
+// De donde vino, cuanto entro, cuanto costo (el costo solo lo ve el admin); y resumen comprado vs. consumido.
 // ============================================
 
 require_once __DIR__ . '/../../includes/config.php';
@@ -54,6 +54,7 @@ $resumen = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $totalKg = array_sum(array_column($entradas, 'cantidad'));
 $totalCosto = array_sum(array_map(fn($e) => $e['cantidad'] * $e['precio_unitario'], $entradas));
 $ingredientes = $db->query("SELECT id, nombre FROM ingredientes ORDER BY nombre")->fetchAll(PDO::FETCH_ASSOC);
+$verPrecios = puedeVerPrecios();   // precios y costos: solo el administrador
 
 $titulo = 'Entradas de alimento';
 $modulo = 'alimentacion';
@@ -75,10 +76,12 @@ require_once __DIR__ . '/../../includes/header.php';
         <div class="stat-label">Cantidad comprada</div>
         <div class="stat-value"><?= number_format($totalKg, 0) ?> kg</div>
     </div>
+    <?php if ($verPrecios): ?>
     <div class="stat-card yellow">
         <div class="stat-label">Costo total</div>
         <div class="stat-value">$<?= number_format($totalCosto, 2) ?></div>
     </div>
+    <?php endif; ?>
 </div>
 
 <div class="table-container" style="margin-bottom: 25px;">
@@ -103,7 +106,7 @@ require_once __DIR__ . '/../../includes/header.php';
     <?php if ($entradas): ?>
     <table>
         <thead>
-            <tr><th>Fecha</th><th>Ingrediente</th><th>De donde viene</th><th>Cantidad</th><th>Precio/kg</th><th>Costo</th><th>Referencia</th><th>Registro</th></tr>
+            <tr><th>Fecha</th><th>Ingrediente</th><th>De donde viene</th><th>Cantidad</th><?php if ($verPrecios): ?><th>Precio/kg</th><th>Costo</th><?php endif; ?><th>Referencia</th><th>Registro</th></tr>
         </thead>
         <tbody>
         <?php foreach ($entradas as $e): ?>
@@ -112,8 +115,10 @@ require_once __DIR__ . '/../../includes/header.php';
                 <td><strong><?= h($e['ingrediente']) ?></strong></td>
                 <td><?= h($e['proveedor'] ?? '-') ?></td>
                 <td><?= number_format($e['cantidad'], 1) ?> <?= h($e['unidad']) ?></td>
+                <?php if ($verPrecios): ?>
                 <td><?= $e['precio_unitario'] > 0 ? '$' . number_format($e['precio_unitario'], 2) : '-' ?></td>
                 <td><strong><?= $e['precio_unitario'] > 0 ? '$' . number_format($e['cantidad'] * $e['precio_unitario'], 2) : '-' ?></strong></td>
+                <?php endif; ?>
                 <td style="font-size: 0.85rem;"><?= h($e['referencia'] ?? '-') ?></td>
                 <td style="font-size: 0.85rem;"><?= h(trim(($e['usuario_nombre'] ?? '') . ' ' . ($e['usuario_apellido'] ?? ''))) ?></td>
             </tr>
@@ -121,7 +126,7 @@ require_once __DIR__ . '/../../includes/header.php';
         </tbody>
         <tfoot>
             <tr style="font-weight: 700; background: var(--suave);">
-                <td colspan="3">Total</td><td><?= number_format($totalKg, 1) ?> kg</td><td></td><td>$<?= number_format($totalCosto, 2) ?></td><td colspan="2"></td>
+                <td colspan="3">Total</td><td><?= number_format($totalKg, 1) ?> kg</td><?php if ($verPrecios): ?><td></td><td>$<?= number_format($totalCosto, 2) ?></td><?php endif; ?><td colspan="2"></td>
             </tr>
         </tfoot>
     </table>
@@ -134,13 +139,13 @@ require_once __DIR__ . '/../../includes/header.php';
     <div class="table-header"><h2>Comprado vs. consumido en el periodo</h2></div>
     <?php if ($resumen): ?>
     <table>
-        <thead><tr><th>Ingrediente</th><th>Comprado</th><th>Gastado</th><th>Usado en mezclas (menos sobrantes)</th><th>Stock hoy</th></tr></thead>
+        <thead><tr><th>Ingrediente</th><th>Comprado</th><?php if ($verPrecios): ?><th>Gastado</th><?php endif; ?><th>Usado en mezclas (menos sobrantes)</th><th>Stock hoy</th></tr></thead>
         <tbody>
         <?php foreach ($resumen as $r): ?>
             <tr>
                 <td><strong><?= h($r['nombre']) ?></strong></td>
                 <td><?= number_format($r['comprado'], 1) ?> <?= h($r['unidad']) ?></td>
-                <td><?= $r['gastado'] > 0 ? '$' . number_format($r['gastado'], 2) : '-' ?></td>
+                <?php if ($verPrecios): ?><td><?= $r['gastado'] > 0 ? '$' . number_format($r['gastado'], 2) : '-' ?></td><?php endif; ?>
                 <td><?= number_format($r['consumido'], 1) ?> <?= h($r['unidad']) ?></td>
                 <td><?= number_format($r['stock'], 1) ?> <?= h($r['unidad']) ?></td>
             </tr>

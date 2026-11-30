@@ -125,6 +125,60 @@
     })();
     </script>
 
+    <!-- Confirmaciones dentro de la pagina: reemplaza confirm()/alert() del navegador, que se pueden
+         bloquear ("no permitir mas avisos") y dejan los botones sin hacer nada -->
+    <div id="cfModal" class="cf-fondo" hidden role="dialog" aria-modal="true" aria-labelledby="cfTexto">
+        <div class="cf-caja">
+            <p id="cfTexto"></p>
+            <div class="cf-botones">
+                <button type="button" class="btn btn-secondary" id="cfNo">Cancelar</button>
+                <button type="button" class="btn btn-primary" id="cfSi">Aceptar</button>
+            </div>
+        </div>
+    </div>
+    <style>
+        .cf-fondo { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 9999; padding: 16px; }
+        .cf-fondo[hidden] { display: none; }
+        .cf-caja { background: var(--superficie, #fff); color: var(--texto, #111); border-radius: 10px; padding: 22px 24px; max-width: 460px; width: 100%; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+        .cf-caja p { margin: 0 0 18px; font-size: 1rem; line-height: 1.45; white-space: pre-line; }
+        .cf-botones { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+    </style>
+    <script>
+    (function () {
+        var modal = document.getElementById('cfModal'), texto = document.getElementById('cfTexto'),
+            si = document.getElementById('cfSi'), no = document.getElementById('cfNo');
+        var pendiente = null, pasar = false, alAceptar = null;
+        // Recordar que se iba a hacer (clic en un boton o envio de un formulario) antes de que corra su confirm()
+        document.addEventListener('click', function (e) {
+            var b = e.target.closest && e.target.closest('button, input[type=submit], a');
+            if (b && !modal.contains(b)) pendiente = {tipo: 'click', el: b};
+        }, true);
+        document.addEventListener('submit', function (e) { pendiente = {tipo: 'submit', form: e.target, boton: e.submitter || null}; }, true);
+        function abrir(msg, aceptar, soloAviso) {
+            texto.textContent = msg; alAceptar = aceptar;
+            no.hidden = !!soloAviso; si.textContent = soloAviso ? 'Entendido' : 'Aceptar';
+            modal.hidden = false; si.focus();
+        }
+        function cerrar() { modal.hidden = true; alAceptar = null; }
+        si.addEventListener('click', function () { var f = alAceptar; cerrar(); if (f) f(); });
+        no.addEventListener('click', cerrar);
+        modal.addEventListener('keydown', function (e) { if (e.key === 'Escape') cerrar(); });
+        window.confirm = function (msg) {
+            if (pasar) { pasar = false; return true; }   // segunda vuelta: ya se acepto
+            var p = pendiente;
+            abrir(msg, function () {
+                if (!p) return;
+                pasar = true;
+                if (p.tipo === 'submit') { p.boton ? p.form.requestSubmit(p.boton) : p.form.requestSubmit(); }
+                else p.el.click();
+                setTimeout(function () { pasar = false; }, 0);
+            });
+            return false;
+        };
+        window.alert = function (msg) { abrir(String(msg), null, true); };
+    })();
+    </script>
+
     <?php if (isset($scripts_extra)): ?>
         <?php foreach ($scripts_extra as $script): ?>
             <script src="<?= BASE_URL ?>/assets/js/<?= $script ?>"></script>

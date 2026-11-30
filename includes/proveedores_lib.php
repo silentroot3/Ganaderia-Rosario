@@ -75,7 +75,7 @@ function resumenProveedores($db) {
             unset($o);
         }
     };
-    $sumar($db->query("SELECT proveedor_id pid, COUNT(*) ops, MAX(fecha_compra) ultima, SUM(COALESCE(precio_total, 0)) monto
+    $sumar($db->query("SELECT proveedor_id pid, COUNT(*) ops, MAX(fecha_compra) ultima, SUM(COALESCE(total_pagar, precio_total, 0)) monto
                        FROM compras WHERE proveedor_id IS NOT NULL AND estado != 'cancelada' GROUP BY proveedor_id"));
     $sumar($db->query("SELECT proveedor_id pid, COUNT(*) ops, MAX(DATE(fecha)) ultima, SUM(cantidad * COALESCE(precio_unitario, 0)) monto
                        FROM movimientos_inventario WHERE proveedor_id IS NOT NULL AND tipo = 'entrada' GROUP BY proveedor_id"));

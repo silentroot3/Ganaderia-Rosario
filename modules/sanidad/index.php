@@ -1,8 +1,41 @@
 <?php
 // ============================================
 // MODULO VETERINARIO
-// Lista de bovinos en hospital
+// Lista de bovinos en cuarentena, dosis por aplicar y stock de medicamentos
 // ============================================
+
+require_once __DIR__ . '/../../includes/config.php';
+require_once __DIR__ . '/../../includes/ui.php';
+
+// El veterinario ajusta el stock minimo de cada medicamento (lo que quiere tener siempre)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'minimos') {
+    try {
+        if (!Permisos::puedeEditar('sanidad') && !Permisos::puedeEditar('tratamientos')) throw new Exception('Sin permiso para cambiar los minimos');
+        exigirCSRF();
+        $db = Database::getInstance()->getConnection();
+        $upd = $db->prepare("UPDATE inventario_medicamentos SET stock_minimo = ? WHERE medicamento_id = ?");
+        $ins = $db->prepare("INSERT INTO inventario_medicamentos (medicamento_id, stock_actual, stock_minimo, unidad, precio_unitario) VALUES (?, 0, ?, 'ml', 0)");
+        $hay = $db->prepare("SELECT COUNT(*) FROM inventario_medicamentos WHERE medicamento_id = ?");
+        $n = 0;
+        foreach ((array)($_POST['minimo'] ?? []) as $mid => $min) {
+            if ($min === '' || !is_numeric($min) || $min < 0) continue;
+            $hay->execute([(int)$mid]);
+            if ($hay->fetchColumn()) $upd->execute([round((float)$min, 2), (int)$mid]); else $ins->execute([(int)$mid, round((float)$min, 2)]);
+            $n++;
+        }
+        registrarLog($_SESSION['user_id'], 'stock_minimo_medicamento', "$n medicamentos (modulo veterinario)");
+        require_once __DIR__ . '/../../includes/alertas_lib.php';
+        // Las alertas de "medicamento bajo" que ya no aplican con el nuevo minimo se dan por atendidas
+        $db->exec("UPDATE alertas a JOIN inventario_medicamentos i ON i.medicamento_id = a.medicamento_id
+                   SET a.atendida = 1, a.fecha_atendida = NOW(), a.leida = 1, a.fecha_lectura = COALESCE(a.fecha_lectura, NOW())
+                   WHERE a.tipo = 'medicamento_bajo' AND a.atendida = 0 AND i.stock_actual > i.stock_minimo");
+        unset($_SESSION['alertas_gen']);
+        header('Location: ' . BASE_URL . '/sanidad?msg=' . urlencode('Stock minimo guardado') . '#medicamentos');
+    } catch (Exception $e) {
+        header('Location: ' . BASE_URL . '/sanidad?error=' . urlencode($e->getMessage()) . '#medicamentos');
+    }
+    exit;
+}
 
 $titulo = 'Modulo Veterinario';
 $modulo = 'sanidad';
@@ -15,7 +48,7 @@ require_once __DIR__ . '/../../includes/ui.php';
 
 $db = Database::getInstance()->getConnection();
 
-// Bovinos en hospital
+// Bovinos en cuarentena
 $stmt = $db->query("
     SELECT b.*, 
            c.nombre AS corral_nombre,
@@ -36,7 +69,7 @@ $bovinosHospital = $stmt->fetchAll(PDO::FETCH_ASSOC);
 // Estadisticas
 $totalHospital = count($bovinosHospital);
 
-// Corrales de hospital
+// Corrales de cuarentena
 $stmt = $db->query("
     SELECT id, nombre, ocupacion_actual, capacidad_maxima
     FROM corrales
@@ -66,19 +99,21 @@ $altasSemana = $stmt->fetchColumn();
 $medicamentos = $db->query("
     SELECT m.id, m.nombre, m.tipo, m.dosis_recomendada,
            COALESCE(i.stock_actual, 0) AS stock, COALESCE(i.stock_minimo, 0) AS minimo,
-           COALESCE(i.unidad, 'ml') AS unidad, i.fecha_caducidad
+           COALESCE(i.unidad, 'ml') AS unidad
     FROM medicamentos m
     LEFT JOIN inventario_medicamentos i ON i.medicamento_id = m.id
     WHERE m.activo = 1
     ORDER BY (COALESCE(i.stock_actual, 0) <= COALESCE(i.stock_minimo, 0)) DESC, m.nombre
 ")->fetchAll(PDO::FETCH_ASSOC);
 $medBajos = array_filter($medicamentos, fn($m) => $m['stock'] <= $m['minimo']);
+$editaMin = Permisos::puedeEditar('sanidad') || Permisos::puedeEditar('tratamientos');
 $reservado = medicamentoReservado();
 
 // Dosis programadas que faltan por aplicar (el medicamento ya esta apartado)
 $dosisPendientes = $db->query("
-    SELECT d.*, t.bovino_id, t.num_dosis, t.diagnostico, b.id_siniiga, m.nombre AS medicamento,
-           COALESCE(i.unidad, 'ml') AS unidad, c.nombre AS corral
+    SELECT d.*, t.bovino_id, t.num_dosis, t.intervalo_horas, t.diagnostico, b.id_siniiga, m.nombre AS medicamento,
+           COALESCE(i.unidad, 'ml') AS unidad, c.nombre AS corral,
+           (SELECT MAX(x.fecha_aplicada) FROM tratamiento_dosis x WHERE x.tratamiento_id = d.tratamiento_id AND x.estado = 'aplicada') AS ultima_aplicada
     FROM tratamiento_dosis d
     JOIN tratamientos t ON t.id = d.tratamiento_id
     JOIN bovinos b ON b.id = t.bovino_id
@@ -88,11 +123,15 @@ $dosisPendientes = $db->query("
     WHERE d.estado = 'pendiente'
     ORDER BY d.fecha_programada, d.id
 ")->fetchAll(PDO::FETCH_ASSOC);
+$conDosis = array_count_values(array_map('intval', array_column($dosisPendientes, 'bovino_id')));
 $dosisHoy = array_filter($dosisPendientes, fn($d) => strtotime($d['fecha_programada']) <= strtotime('tomorrow') - 1);
 $dosisVisibles = [];
 foreach ($dosisPendientes as $d) {
     // Una fila por tratamiento: la siguiente dosis pendiente
-    if (!isset($dosisVisibles[$d['tratamiento_id']])) $dosisVisibles[$d['tratamiento_id']] = $d + ['restantes' => 0];
+    if (!isset($dosisVisibles[$d['tratamiento_id']])) {
+        $dosisVisibles[$d['tratamiento_id']] = $d + ['restantes' => 0,
+            'est' => estadoDosis($d, max(1, (int)$d['intervalo_horas']), $d['ultima_aplicada'] ? strtotime($d['ultima_aplicada']) : null)];
+    }
     $dosisVisibles[$d['tratamiento_id']]['restantes']++;
 }
 ?>
@@ -105,24 +144,17 @@ foreach ($dosisPendientes as $d) {
 </div>
 <?php endif; ?>
 
-<?php if (Permisos::puedeCrear('sanidad')):
-    $aretesActivos = $db->query("SELECT id_siniiga FROM bovinos WHERE estado NOT IN ('vendido','muerto','devuelto') ORDER BY id_siniiga")->fetchAll(PDO::FETCH_COLUMN); ?>
-<form method="GET" action="<?= BASE_URL ?>/sanidad/atender" class="barra-medicar">
-    <strong>Medicar cualquier bovino</strong> <span style="color:var(--tenue);">(este o no en veterinaria)</span>
-    <input type="text" name="arete" list="aretes-activos" required placeholder="Escribe o escanea el arete" autocomplete="off">
-    <datalist id="aretes-activos"><?php foreach ($aretesActivos as $a): ?><option value="<?= h($a) ?>"><?php endforeach; ?></datalist>
-    <button type="submit" class="btn btn-primary">Aplicar medicamento</button>
-</form>
-<style>
-.barra-medicar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; background:var(--superficie); padding:14px 18px; border-radius:10px;
-                 box-shadow:0 1px 3px rgba(0,0,0,.08); margin-bottom:20px; border-left:5px solid #43a047; }
-.barra-medicar input { flex:1; min-width:200px; padding:10px; border:1px solid var(--linea); border-radius:6px; font-size:1rem; }
-</style>
-<?php endif; ?>
+<div class="aviso-agenda">
+    <div><strong style="font-size:1.05rem;">Aplicar medicamento</strong><br>
+        <span style="color:var(--tenue);"><?= count($dosisVisibles) ?> tratamiento(s) en curso<?= $dosisHoy ? ' · <strong style="color:#b26a00;">' . count($dosisHoy) . ' dosis para hoy</strong>' : '' ?>. Todo se aplica y se receta desde la agenda.</span></div>
+    <a href="<?= BASE_URL ?>/sanidad/agenda" class="btn btn-primary" style="padding:12px 24px;">Abrir agenda de medicamento</a>
+    <a href="<?= BASE_URL ?>/solicitudes" class="btn btn-secondary">Mis solicitudes</a>
+</div>
+<style>.aviso-agenda{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between;background:var(--superficie);padding:16px 20px;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:20px;border-left:5px solid #43a047;}</style>
 
 <div class="stats-grid" style="margin-bottom: 25px;">
     <div class="stat-card" style="border-left-color: #dc3545;">
-        <div class="stat-label">En hospital</div>
+        <div class="stat-label">En cuarentena</div>
         <div class="stat-value"><?= $totalHospital ?></div>
         <div class="stat-desc">Bovinos bajo atencion</div>
     </div>
@@ -142,67 +174,20 @@ foreach ($dosisPendientes as $d) {
         <div class="stat-desc">de <?= count($medicamentos) ?> en inventario</div>
     </div>
     <div class="stat-card blue">
-        <div class="stat-label">Hospitales disponibles</div>
+        <div class="stat-label">Corrales de cuarentena</div>
         <div class="stat-value"><?= count($hospitales) ?></div>
-        <div class="stat-desc">Corrales de cuarentena</div>
+        <div class="stat-desc">para animales enfermos</div>
     </div>
 </div>
 
-<?php if (!empty($_GET['msg'])): ?>
-    <div class="alert alert-success" style="margin-bottom: 20px;"><?= htmlspecialchars($_GET['msg']) ?></div>
-<?php endif; ?>
 <?php if (!empty($_GET['error'])): ?>
     <div class="alert alert-error" style="margin-bottom: 20px;"><?= htmlspecialchars($_GET['error']) ?></div>
 <?php endif; ?>
 
-<!-- Dosis por aplicar -->
-<div class="table-container" id="dosis" style="margin-bottom: 25px;">
-    <div class="table-header">
-        <h2>Dosis por aplicar (<?= count($dosisVisibles) ?> tratamientos<?= $dosisHoy ? ', ' . count($dosisHoy) . ' para hoy' : '' ?>)</h2>
-    </div>
-    <?php if ($dosisVisibles): ?>
-    <table>
-        <thead>
-            <tr><th>Bovino</th><th>Corral</th><th>Medicamento</th><th>Siguiente dosis</th><th>Programada</th><th>Quedan</th><th></th></tr>
-        </thead>
-        <tbody>
-        <?php foreach ($dosisVisibles as $d):
-            $atrasada = strtotime($d['fecha_programada']) < time() - 3600;
-            $esHoy = strtotime($d['fecha_programada']) <= strtotime('tomorrow') - 1;
-        ?>
-            <tr style="<?= $atrasada ? 'background: var(--f-rojo);' : ($esHoy ? 'background: var(--f-amarillo);' : '') ?>">
-                <td><strong style="font-family: monospace;"><?= htmlspecialchars($d['id_siniiga']) ?></strong><br><small style="color:var(--tenue);"><?= htmlspecialchars(mb_strimwidth($d['diagnostico'], 0, 40, '...')) ?></small></td>
-                <td><?= htmlspecialchars($d['corral'] ?? '-') ?></td>
-                <td><?= htmlspecialchars($d['medicamento']) ?></td>
-                <td><strong><?= $d['numero'] ?> de <?= $d['num_dosis'] ?></strong> · <?= number_format($d['cantidad'], 2) ?> <?= htmlspecialchars($d['unidad']) ?></td>
-                <td>
-                    <?= date('d/m/Y H:i', strtotime($d['fecha_programada'])) ?>
-                    <?php if ($atrasada): ?><br><small style="color:#dc3545;font-weight:600;">Atrasada</small><?php elseif ($esHoy): ?><br><small style="color:var(--t-amarillo);font-weight:600;">Hoy</small><?php endif; ?>
-                </td>
-                <td><?= $d['restantes'] ?> (<?= number_format($d['restantes'] * $d['cantidad'], 2) ?> <?= htmlspecialchars($d['unidad']) ?> apartados)</td>
-                <td style="white-space: nowrap;">
-                    <form method="POST" action="<?= BASE_URL ?>/sanidad/dosis" style="display:inline;">
-                        <?= csrfField() ?><input type="hidden" name="accion" value="aplicar"><input type="hidden" name="dosis_id" value="<?= $d['id'] ?>">
-                        <button class="btn btn-primary btn-sm" type="submit">Aplicar</button>
-                    </form>
-                    <form method="POST" action="<?= BASE_URL ?>/sanidad/dosis" style="display:inline;">
-                        <?= csrfField() ?><input type="hidden" name="accion" value="cancelar"><input type="hidden" name="tratamiento_id" value="<?= $d['tratamiento_id'] ?>">
-                        <button class="btn btn-secondary btn-sm" type="submit" onclick="return confirm('¿Cancelar las <?= $d['restantes'] ?> dosis que faltan? El medicamento apartado regresa al inventario.')">Cancelar restantes</button>
-                    </form>
-                </td>
-            </tr>
-        <?php endforeach; ?>
-        </tbody>
-    </table>
-    <?php else: ?>
-        <p style="padding: 20px; color: var(--tenue);">No hay dosis pendientes. Al recetar varias dosis (ej. 5 dosis, 1 al dia) apareceran aqui para irlas aplicando.</p>
-    <?php endif; ?>
-</div>
-
-<!-- Bovinos en hospital -->
+<!-- Bovinos en cuarentena -->
 <div class="table-container" style="margin-bottom: 25px;">
     <div class="table-header">
-        <h2>Bovinos en Hospital (<?= $totalHospital ?>)</h2>
+        <h2>Bovinos en cuarentena (<?= $totalHospital ?>)</h2>
     </div>
     
     <?php if (count($bovinosHospital) > 0): ?>
@@ -240,7 +225,7 @@ foreach ($dosisPendientes as $d) {
                 <td><?= htmlspecialchars($cat['subcategoria']) ?></td>
                 <td>
                     <span class="badge-rol badge-recepcionista">
-                        <?= htmlspecialchars($b['corral_nombre'] ?? 'HOSPITAL') ?>
+                        <?= htmlspecialchars($b['corral_nombre'] ?? 'CUARENTENA') ?>
                     </span>
                 </td>
                 <td>
@@ -255,12 +240,10 @@ foreach ($dosisPendientes as $d) {
                 <td><?= htmlspecialchars($b['folio_recepcion'] ?? 'N/A') ?></td>
                 <td>
                     <?php if (Permisos::puedeCrear('sanidad')): ?>
-                        <a href="<?= BASE_URL ?>/sanidad/atender?id=<?= $b['id'] ?>" class="btn btn-sm btn-primary">
-                            Atender
-                        </a>
-                        <a href="<?= BASE_URL ?>/sanidad/alta?id=<?= $b['id'] ?>" class="btn btn-sm" style="background: #28a745; color: white;">
-                            Alta
-                        </a>
+                        <a href="<?= BASE_URL ?>/sanidad/agenda#b<?= $b['id'] ?>" class="btn btn-sm btn-primary">Medicamento</a>
+                        <?php if (empty($conDosis[$b['id']])): ?>
+                        <a href="<?= BASE_URL ?>/sanidad/alta?id=<?= $b['id'] ?>" class="btn btn-sm" style="background: #28a745; color: white;" title="Ya no tiene dosis pendientes">Pasar al clasificador</a>
+                        <?php endif; ?>
                         <a href="<?= BASE_URL ?>/bovinos/muerte?id=<?= $b['id'] ?>" class="btn btn-sm" style="background: #dc3545; color: white;">Murio</a>
                     <?php endif; ?>
                     <a href="<?= BASE_URL ?>/sanidad/historial?id=<?= $b['id'] ?>" class="btn btn-sm btn-secondary">
@@ -273,16 +256,16 @@ foreach ($dosisPendientes as $d) {
     </table>
     <?php else: ?>
     <div style="padding: 60px 40px; text-align: center; color: var(--tenue);">
-        <h3>No hay bovinos en hospital</h3>
+        <h3>No hay bovinos en cuarentena</h3>
         <p>Todos los bovinos estan sanos.</p>
     </div>
     <?php endif; ?>
 </div>
 
-<!-- Estado de hospitales -->
+<!-- Estado de corrales de cuarentena -->
 <div class="table-container">
     <div class="table-header">
-        <h2>Estado de Hospitales</h2>
+        <h2>Corrales de cuarentena</h2>
     </div>
     <table>
         <thead>
@@ -326,22 +309,27 @@ foreach ($dosisPendientes as $d) {
     <div class="table-header">
         <h2>Medicamentos en stock (<?= count($medicamentos) ?>)</h2>
         <div style="display: flex; gap: 8px;">
+            <?php if ($editaMin): ?><button type="submit" form="formMinMed" class="btn btn-primary btn-sm">Guardar stock mínimo</button><?php endif; ?>
+            <?php if (Permisos::puedeCrear('tratamientos')): ?><a href="<?= BASE_URL ?>/tratamientos/inventario" class="btn btn-sm" style="background:#43a047;color:#fff;">+ Agregar / quitar medicamento</a><?php endif; ?>
             <a href="<?= BASE_URL ?>/tratamientos/inventario" class="btn btn-secondary btn-sm">Inventario completo</a>
             <a href="<?= BASE_URL ?>/solicitudes/crear?tipo=medicamento" class="btn btn-primary btn-sm">Solicitar compra</a>
         </div>
     </div>
+    <?php if ($editaMin): ?>
+    <form method="POST" id="formMinMed"><?= csrfField() ?><input type="hidden" name="accion" value="minimos"></form>
+    <p class="muted" style="padding:10px 20px 0;margin:0;font-size:.85rem;">Ajusta el <b>mínimo</b> de cada medicamento a lo que prefieras tener siempre en existencia; cuando el stock llegue ahí se avisa para pedir más.</p>
+    <?php endif; ?>
     <table>
         <thead>
-            <tr><th>Medicamento</th><th>Tipo</th><th>Dosis</th><th>Disponible</th><th>Apartado</th><th>Minimo</th><th>Caducidad</th><th>Estado</th><th></th></tr>
+            <tr><th>Medicamento</th><th>Tipo</th><th>Dosis</th><th>Disponible</th><th>Apartado</th><th>Minimo</th><th>Estado</th><th></th></tr>
         </thead>
         <tbody>
             <?php foreach ($medicamentos as $m):
                 $bajo = $m['stock'] <= $m['minimo'];
-                $porCaducar = $m['fecha_caducidad'] && strtotime($m['fecha_caducidad']) <= strtotime('+30 days');
                 $pct = $m['minimo'] > 0 ? min(100, $m['stock'] / ($m['minimo'] * 3) * 100) : 100;
             ?>
             <tr style="<?= $bajo ? 'background: var(--f-rojo);' : '' ?>">
-                <td><strong><?= htmlspecialchars($m['nombre']) ?></strong></td>
+                <td><strong style="<?= $bajo ? 'color:#dc3545;' : '' ?>"><?= htmlspecialchars($m['nombre']) ?></strong></td>
                 <td><?= htmlspecialchars(ucfirst($m['tipo'])) ?></td>
                 <td><?= htmlspecialchars($m['dosis_recomendada'] ?? '-') ?></td>
                 <td style="width: 160px; <?= $bajo ? 'color: #dc3545; font-weight: 700;' : '' ?>">
@@ -351,21 +339,17 @@ foreach ($dosisPendientes as $d) {
                     </div>
                 </td>
                 <td><?= !empty($reservado[$m['id']]) ? '<strong style="color:#1e88e5;">' . number_format($reservado[$m['id']], 1) . ' ' . htmlspecialchars($m['unidad']) . '</strong>' : '-' ?></td>
-                <td><?= number_format($m['minimo'], 0) ?> <?= htmlspecialchars($m['unidad']) ?></td>
-                <td style="<?= $porCaducar ? 'color: var(--t-amarillo); font-weight: 700;' : '' ?>">
-                    <?= $m['fecha_caducidad'] ? date('d/m/Y', strtotime($m['fecha_caducidad'])) : '-' ?>
-                </td>
+                <td><?php if ($editaMin): ?><input type="number" form="formMinMed" name="minimo[<?= $m['id'] ?>]" value="<?= h(rtrim(rtrim(number_format((float)$m['minimo'], 2, '.', ''), '0'), '.')) ?>" min="0" step="1" style="width:90px;" aria-label="Minimo de <?= h($m['nombre']) ?>"> <?= htmlspecialchars($m['unidad']) ?>
+                    <?php else: ?><?= number_format($m['minimo'], 0) ?> <?= htmlspecialchars($m['unidad']) ?><?php endif; ?></td>
                 <td>
                     <?php if ($bajo): ?>
-                        <span style="color: #dc3545; font-weight: 600;">Stock bajo</span>
-                    <?php elseif ($porCaducar): ?>
-                        <span style="color: var(--t-amarillo); font-weight: 600;">Por caducar</span>
+                        <span style="background:#dc3545;color:#fff;padding:2px 9px;border-radius:10px;font-weight:700;font-size:.78rem;">STOCK BAJO</span>
                     <?php else: ?>
                         <span style="color: #28a745; font-weight: 600;">OK</span>
                     <?php endif; ?>
                 </td>
                 <td>
-                    <?php if ($bajo || $porCaducar): ?>
+                    <?php if ($bajo): ?>
                         <a href="<?= BASE_URL ?>/solicitudes/crear?tipo=medicamento&id=<?= $m['id'] ?>" class="btn btn-sm btn-primary">Solicitar</a>
                     <?php endif; ?>
                 </td>

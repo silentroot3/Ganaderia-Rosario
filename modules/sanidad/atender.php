@@ -7,10 +7,11 @@
 require_once __DIR__ . '/../../includes/config.php';
 require_once __DIR__ . '/../../includes/categorizacion.php';
 require_once __DIR__ . '/../../includes/tratamientos_lib.php';
+require_once __DIR__ . '/../../includes/asignacion_corrales.php';
 require_once __DIR__ . '/../../includes/ui.php';
 
 $bovino_id = (int)($_GET['id'] ?? 0);
-// El veterinario puede medicar a cualquier bovino del rancho (este o no en hospital): buscar por arete
+// El veterinario puede medicar a cualquier bovino del rancho (este o no en cuarentena): buscar por arete
 if (!$bovino_id && trim($_GET['arete'] ?? '') !== '') {
     $q = Database::getInstance()->getConnection()->prepare("SELECT id FROM bovinos WHERE id_siniiga = ? AND estado NOT IN ('vendido','muerto','devuelto')");
     $q->execute([trim($_GET['arete'])]);
@@ -39,8 +40,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Permisos::protegerPagina('sanidad', 'crear');
         exigirCSRF();
 
+        // Un bovino enfermo (medicamento curativo: antibiotico u otro) SIEMPRE va a cuarentena, nunca se queda con los sanos.
+        // Vacunas, vitaminas y desparasitantes son preventivos: se aplican en su corral.
+        $st = $db->prepare("SELECT tipo FROM medicamentos WHERE id = ?");
+        $st->execute([(int)($_POST['medicamento_id'] ?? 0)]);
+        $tipoMed = $st->fetchColumn();
+        $st = $db->prepare("SELECT b.*, c.es_recepcion, c.es_hospital FROM bovinos b LEFT JOIN corrales c ON c.id = b.corral_id WHERE b.id = ?");
+        $st->execute([$bovino_id]);
+        $bv = $st->fetch(PDO::FETCH_ASSOC);
+        $aCuarentena = $tipoMed && !in_array($tipoMed, ['vacuna', 'vitamina', 'desparasitante'], true) && $bv && !$bv['en_hospital'];
+        $db->beginTransaction();
+        $cuarentenaNombre = null;
+        if ($aCuarentena) {
+            $hosp = corralCuarentena($db, $bv['sexo'], true);   // cuarentena del mismo sexo
+            if (!$hosp) throw new Exception('No hay corral de cuarentena con espacio. Un bovino enfermo no puede quedarse con los sanos.');
+            $diag = trim($_POST['diagnostico'] ?? '');
+            // Se recuerda su corral solo como referencia para el clasificador (si ya estaba clasificado)
+            $antes = (!$bv['es_recepcion'] && $bv['corral_id']) ? (int)$bv['corral_id'] : null;
+            moverBovinoACorral($db, $bovino_id, $hosp['id'], $_SESSION['user_id'], 'hospital', 'Enfermo, a cuarentena: ' . $diag, false);
+            $db->prepare("UPDATE bovinos SET en_hospital = 1, motivo_hospital = ?, fecha_entrada_hospital = NOW(), estado = 'en_cuarentena', corral_original_id = ? WHERE id = ?")
+               ->execute([mb_substr($diag, 0, 250), $antes, $bovino_id]);
+            $cuarentenaNombre = $hosp['nombre'];
+        }
+
         // Descuenta inventario, calcula costo y dias de retiro (ver includes/tratamientos_lib.php)
-        registrarTratamiento(
+        $tid = registrarTratamiento(
             $bovino_id,
             (int)($_POST['medicamento_id'] ?? 0),
             $_POST['dosis'] ?? 0,
@@ -53,12 +77,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             (int)($_POST['intervalo_horas'] ?? 24)
         );
 
-        $exito = "Tratamiento registrado correctamente";
-        
-        // Redirigir despues de 2 segundos
-        header('refresh:2;url=' . BASE_URL . '/sanidad/historial?id=' . $bovino_id);
-        
+        $db->commit();
+
+        // Redirige (si se recarga la pagina no se vuelve a registrar el tratamiento)
+        $nd = max(1, (int)($_POST['num_dosis'] ?? 1));
+        $msg = 'Tratamiento registrado: dosis 1 aplicada' . ($nd > 1 ? ". Las otras " . ($nd - 1) . " quedan en la agenda." : '.')
+             . ($cuarentenaNombre ? " El bovino se paso a $cuarentenaNombre (los enfermos no se quedan con los sanos)." : '');
+
+        header('Location: ' . BASE_URL . ($nd > 1 ? '/sanidad/agenda' : '/sanidad/historial?id=' . $bovino_id)
+               . ($nd > 1 ? '?' : '&') . 'msg=' . urlencode($msg) . ($nd > 1 ? '#b' . $bovino_id : ''));
+        exit;
+
     } catch (Exception $e) {
+        if (isset($db) && $db->inTransaction()) $db->rollBack();
         $error = $e->getMessage();
     }
 }
@@ -130,9 +161,9 @@ $cat = categorizarBovino($bovino['sexo'], $bovino['peso_entrada']);
     
     <div style="padding: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px;">
         <div style="padding: 12px; background: var(--f-rojo); border-radius: 6px; border-left: 4px solid #dc3545;">
-            <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;"><?= $bovino['en_hospital'] ? 'Motivo en hospital' : 'Ubicacion' ?></div>
+            <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;"><?= $bovino['en_hospital'] ? 'Motivo de cuarentena' : 'Ubicacion' ?></div>
             <div style="font-size: 1rem; margin-top: 4px; color: var(--t-rojo); font-weight: 600;">
-                <?= $bovino['en_hospital'] ? htmlspecialchars($bovino['motivo_hospital'] ?? 'Sin especificar') : 'En su corral (no esta en hospital)' ?>
+                <?= $bovino['en_hospital'] ? htmlspecialchars($bovino['motivo_hospital'] ?? 'Sin especificar') : 'En su corral (no esta en cuarentena)' ?>
             </div>
         </div>
         <div style="padding: 12px; background: var(--suave); border-radius: 6px;">
@@ -162,6 +193,17 @@ $cat = categorizarBovino($bovino['sexo'], $bovino['peso_entrada']);
 
 <?php if ($exito): ?>
     <div class="alert alert-success"><?= htmlspecialchars($exito) ?></div>
+<?php endif; ?>
+
+<?php $activos = tratamientosActivos($bovino_id); if ($activos): ?>
+<div class="alert alert-info" style="margin-bottom:20px;">
+    <strong>Tratamiento en curso:</strong>
+    <?php foreach ($activos as $ta): $sg = $ta['siguiente']; ?>
+        <div><?= htmlspecialchars($ta['medicamento']) ?> — <?= htmlspecialchars($sg ? $sg['mensaje'] : 'sin dosis pendientes') ?></div>
+    <?php endforeach; ?>
+    <a href="<?= BASE_URL ?>/sanidad/agenda#b<?= $bovino_id ?>" style="font-weight:600;">Aplicar desde la agenda</a>
+    <small class="muted"> · No se puede recetar el mismo medicamento hasta terminar o cancelar el que va.</small>
+</div>
 <?php endif; ?>
 
 <!-- Formulario de tratamiento -->

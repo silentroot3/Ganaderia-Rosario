@@ -141,10 +141,12 @@ $totalPendientes = count($comprasPendientes);
                     </span>
                 </td>
                 <td>
+                    <?php if (Permisos::puede('recepcion', 'crear')): ?>
                     <a href="<?= BASE_URL ?>/recepcion/recibir-compra?id=<?= $c['id'] ?>" 
                        class="btn btn-primary btn-sm">
                         Recibir Compra
                     </a>
+                    <?php else: ?><span class="muted" style="font-size:.85rem;">La recibe el recepcionista</span><?php endif; ?>
                 </td>
             </tr>
             <?php endforeach; ?>

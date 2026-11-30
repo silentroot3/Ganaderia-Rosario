@@ -69,7 +69,15 @@ const MOTIVOS_HOSPITAL = ['Herida visible', 'Cojera', 'Debilidad', 'Diarrea', 'P
 
 $error = '';
 
+// Permiso ANTES de procesar el formulario (no solo al mostrar la pantalla)
+Permisos::protegerPagina('recepcion', 'crear');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Token de seguridad: el formulario debe venir de esta misma pagina
+    if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
+        header('Location: ' . strtok($_SERVER['REQUEST_URI'], '#') . (strpos($_SERVER['REQUEST_URI'], '?') !== false ? '&' : '?') . 'msg=' . urlencode('La pagina habia expirado. Revisa los datos y vuelve a intentarlo.'));
+        exit;
+    }
     try {
         $placas = strtoupper(trim($_POST['placas'] ?? ''));
         $chofer = trim($_POST['chofer'] ?? '');
@@ -86,7 +94,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($estado, ['verificado', 'muerto', 'no_coincide'], true)) {
                 $sinRevisar[] = $cb['numero_arete'];
             } elseif ($estado === 'verificado' && !empty($d['es_enfermo']) && trim($d['motivo_hospital'] ?? '') === '') {
-                throw new Exception("Indica el motivo de hospital del bovino {$cb['numero_arete']}");
+                throw new Exception("Indica el motivo de cuarentena del bovino {$cb['numero_arete']}");
             }
         }
         if ($sinRevisar) {
@@ -122,7 +130,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $esMuerto = $estadoRecibido === 'muerto';
                 $motivos = $esMuerto ? MOTIVOS_MUERTE : MOTIVOS_NO_COINCIDE;
                 $motivoBaja = in_array($datos['motivo_baja'] ?? '', $motivos, true) ? $datos['motivo_baja'] : $motivos[0];
-
                 $db->prepare("
                     INSERT INTO bajas_recepcion (recepcion_id, compra_bovino_id, numero_arete, tipo, cantidad, motivo, usuario_id)
                     VALUES (?, ?, ?, ?, 1, ?, ?)
@@ -149,9 +156,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 INSERT INTO bovinos (
                     compra_id, recepcion_id, id_siniiga, numero_arete_compra,
                     sexo, raza, peso_entrada, categoria, clasificacion_compra,
-                    edad_meses, estado, corral_id, corral_original_id,
+                    edad_meses, fecha_edad, estado, corral_id, corral_original_id,
                     llego_enfermo, motivo_llegada
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Sin clasificar', ?, ?, 'recibido', ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Sin clasificar', ?, ?, CURDATE(), 'recibido', ?, ?, ?, ?)
             ")->execute([
                 $compra_id, $recepcion_id, $cb['numero_arete'], $cb['numero_arete'],
                 $sexo, $cb['raza'] ?? null, $peso, $cb['clasificacion'] ?: null,
@@ -196,8 +203,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $db->prepare("
             UPDATE alertas
-            SET leida = 1, leida_por = ?, fecha_lectura = NOW()
-            WHERE compra_id = ? AND tipo = 'compra_pendiente'
+            SET leida = 1, leida_por = ?, fecha_lectura = COALESCE(fecha_lectura, NOW()), atendida = 1, atendida_por = leida_por, fecha_atendida = NOW()
+            WHERE compra_id = ? AND tipo = 'compra_pendiente' AND atendida = 0
         ")->execute([$_SESSION['user_id'], $compra_id]);
 
         $db->commit();
@@ -299,6 +306,7 @@ $post = $_POST['bovinos'] ?? [];
 <?php endif; ?>
 
 <form method="POST" id="formRecepcion">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
 
     <div class="table-container" style="margin-bottom: 20px; padding: 20px;">
         <h3 style="margin-bottom: 15px; color: #0b4f86;">Datos del Transporte</h3>
@@ -384,7 +392,7 @@ $post = $_POST['bovinos'] ?? [];
                                     <strong>Enfermo / Herido</strong>&nbsp;<small>(el clasificador lo enviara a veterinaria)</small>
                                 </label>
                                 <select class="rv-sel rv-hospital" name="bovinos[<?= $id ?>][motivo_hospital]" hidden style="border-color:#dc3545;">
-                                    <option value="">-- Motivo hospital --</option>
+                                    <option value="">-- Motivo de cuarentena --</option>
                                     <?= $opciones(MOTIVOS_HOSPITAL, $p['motivo_hospital'] ?? '') ?>
                                 </select>
                             </div>

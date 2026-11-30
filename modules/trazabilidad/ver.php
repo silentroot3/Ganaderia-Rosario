@@ -129,7 +129,7 @@ $q->execute([$id]);
 $pesajes = $q->fetchAll(PDO::FETCH_ASSOC);
 foreach ($pesajes as $r) {
     $ev[] = [$r['fecha'] . ' ' . ($r['hora'] ?: '00:00:00'), 'Pesaje', number_format($r['peso'], 1) . ' kg',
-        ($r['gdp'] !== null ? 'GDP ' . number_format($r['gdp'], 3) . ' kg/dia' : '') . ($r['observaciones'] ? ' | ' . $r['observaciones'] : '')];
+        ($r['gdp'] !== null ? 'Ganancia diaria de peso ' . number_format($r['gdp'], 2) . ' kg/día' : '') . ($r['observaciones'] ? ' | ' . $r['observaciones'] : '')];
 }
 
 // ---------- comida: lo que le toco de cada comida servida en su corral ----------
@@ -164,7 +164,7 @@ $q->execute([$id]);
 $venta = $q->fetch(PDO::FETCH_ASSOC);
 if ($venta) {
     $ev[] = [$venta['fecha'] . ' 23:59:00', 'Venta', 'Vendido a ' . $venta['comprador'],
-        'Folio ' . $venta['folio'] . ($venta['factura'] ? ' | Factura ' . $venta['factura'] : '') . ' | ' . number_format($venta['peso_final'], 1) . ' kg a ' . dinero($venta['precio_kg']) . '/kg'];
+        'Folio ' . $venta['folio'] . ($venta['factura'] ? ' | Factura ' . $venta['factura'] : '') . ' | ' . number_format($venta['peso_final'], 1) . ' kg' . (puedeVerPrecios() ? ' a ' . dinero($venta['precio_kg']) . '/kg' : '')];
 }
 if (in_array($b['estado'], ['muerto', 'devuelto'], true)) {
     $ev[] = [$b['fecha_baja'] ?: $b['updated_at'], 'Baja', ucfirst($b['estado']), trim(($b['motivo_baja'] ?? '') . ' ' . ($b['observaciones_baja'] ?? ''))];
@@ -201,7 +201,7 @@ $dosisPend = array_sum(array_column($tratamientos, 'pendientes'));
 $motivos = [];
 if ($finRetiro) $motivos[] = "En retiro por $medRetiro hasta el " . fechaCorta($finRetiro);
 if ($dosisPend) $motivos[] = "Tiene $dosisPend dosis de medicina pendientes";
-if ($b['en_hospital']) $motivos[] = 'Esta en hospital' . ($b['motivo_hospital'] ? ': ' . $b['motivo_hospital'] : '');
+if ($b['en_hospital']) $motivos[] = 'Esta en cuarentena' . ($b['motivo_hospital'] ? ': ' . $b['motivo_hospital'] : '');
 if ($b['categoria'] === 'Sin clasificar') $motivos[] = 'Falta que el clasificador lo clasifique';
 $fechaApto = $finRetiro ? date('Y-m-d', strtotime($finRetiro . ' +1 day')) : $hoy;
 $diasParaApto = max(0, (int)((strtotime($fechaApto) - strtotime($hoy)) / 86400));
@@ -298,10 +298,10 @@ $kg = fn($n) => number_format($n, 1) . ' kg';
     <div class="datos">
         <?php $datos = [
             ['Sexo', $b['sexo'] === 'M' ? 'Macho' : 'Hembra'], ['Raza', $b['raza'] ?: '-'], ['Categoria', $b['categoria'] ?: '-'],
-            ['Edad', $b['edad_meses'] ? $b['edad_meses'] . ' meses' : '-'], ['Corral actual', $b['corral'] ?: '-'],
+            ['Edad', $b['edad_meses'] !== null ? edadMesesHoy($b['edad_meses'], $b['fecha_edad']) . ' meses hoy (llegó con ' . (int)$b['edad_meses'] . ', ' . (int)((strtotime('today') - strtotime($b['fecha_edad'] ?: $b['created_at'])) / 86400) . ' días en el rancho)' : '-'], ['Corral actual', $b['corral'] ?: '-'],
             ['Peso de entrada', $kg((float)$b['peso_entrada'])], ['Peso actual / final', $kg($pesoActual)],
             ['Kilos ganados', ($ganado >= 0 ? '+' : '') . $kg($ganado)], ['Dias en el rancho', $dias],
-            ['GDP promedio', number_format($ganado / $diasPesados, 3) . ' kg/dia'],
+            ['Ganancia diaria de peso (promedio)', number_format($ganado / $diasPesados, 2) . ' kg/día'],
             ['Comida consumida (aprox.)', number_format($kgComida, 0) . ' kg'],
             ['Tratamientos', count($tratamientos)], ['Vacunas', count($vacunas)],
         ];
@@ -383,13 +383,13 @@ $kg = fn($n) => number_format($n, 1) . ' kg';
 <div class="table-container" style="margin-bottom:25px;">
     <div class="table-header"><h2>Pesajes (<?= count($pesajes) ?>)</h2></div>
     <div class="tabla-scroll"><table>
-        <thead><tr><th>Fecha</th><th>Peso</th><th>Cambio</th><th>GDP</th><th>Nota</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Peso</th><th>Cambio</th><th>Ganancia diaria de peso</th><th>Nota</th></tr></thead>
         <tbody>
             <tr><td><?= fechaCorta(substr($inicio, 0, 10)) ?></td><td><strong><?= $kg((float)$b['peso_entrada']) ?></strong></td><td>-</td><td>-</td><td>Peso de entrada</td></tr>
             <?php $ant = (float)$b['peso_entrada']; foreach ($pesajes as $p): $dif = $p['peso'] - $ant; $ant = (float)$p['peso']; ?>
             <tr><td><?= fechaCorta($p['fecha']) ?></td><td><strong><?= $kg($p['peso']) ?></strong></td>
                 <td style="color:<?= $dif >= 0 ? '#28a745' : '#dc3545' ?>;"><?= ($dif >= 0 ? '+' : '') . $kg($dif) ?></td>
-                <td><?= $p['gdp'] !== null ? number_format($p['gdp'], 3) . ' kg/dia' : '-' ?></td><td><?= h($p['observaciones'] ?? '') ?></td></tr>
+                <td><?= $p['gdp'] !== null ? number_format($p['gdp'], 2) . ' kg/día' : '-' ?></td><td><?= h($p['observaciones'] ?? '') ?></td></tr>
             <?php endforeach; ?>
         </tbody>
     </table></div>

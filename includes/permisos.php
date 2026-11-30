@@ -129,6 +129,7 @@ class Permisos {
         'proveedores'    => ['icono' => 'proveedor',   'titulo' => 'Proveedores',     'url' => '/proveedores',   'seccion' => 'Negocio'],
         'solicitudes'    => ['icono' => 'solicitud',   'titulo' => 'Solicitudes',     'url' => '/solicitudes',   'seccion' => 'Negocio'],
         'usuarios'       => ['icono' => 'usuarios',    'titulo' => 'Usuarios',        'url' => '/usuarios',      'seccion' => 'Administración'],
+        'configuracion'  => ['icono' => 'ajustes',     'titulo' => 'Configuración',   'url' => '/configuracion', 'seccion' => 'Administración'],
     ];
     
     /**

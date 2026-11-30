@@ -8,7 +8,13 @@
 /**
  * Genera archivo TXT con el lote de bovinos para venta
  */
+/** Los precios solo aparecen en los archivos que genera el administrador */
+function archivosConPrecios() {
+    return function_exists('puedeVerPrecios') && puedeVerPrecios();
+}
+
 function generarArchivoLote($recepcion_id, $bovinos, $datosRecepcion) {
+    $verPrecios = archivosConPrecios();
     $dir = BASE_PATH . '/uploads/archivos/';
     if (!is_dir($dir)) {
         mkdir($dir, 0755, true);
@@ -42,25 +48,23 @@ function generarArchivoLote($recepcion_id, $bovinos, $datosRecepcion) {
     $contenido .= "===============================================\n";
     $contenido .= "  DETALLE DE ANIMALES\n";
     $contenido .= "===============================================\n\n";
-    $contenido .= sprintf("%-15s %-4s %-10s %-12s %-8s %-10s %-12s\n", 
-        "SINIIGA", "SEXO", "RAZA", "CATEGORIA", "PESO", "PRECIO/KG", "SUBTOTAL");
+    $contenido .= $verPrecios
+        ? sprintf("%-15s %-4s %-10s %-12s %-8s %-10s %-12s\n", "SINIIGA", "SEXO", "RAZA", "CATEGORIA", "PESO", "PRECIO/KG", "SUBTOTAL")
+        : sprintf("%-15s %-4s %-10s %-12s %-8s\n", "SINIIGA", "SEXO", "RAZA", "CATEGORIA", "PESO");
     $contenido .= str_repeat("-", 85) . "\n";
     
     foreach ($bovinos as $b) {
         $cat = categorizarBovino($b['sexo'], $b['peso_entrada']);
-        $contenido .= sprintf("%-15s %-4s %-10s %-12s %-8.2f %-10.2f %-12.2f\n",
-            $b['id_siniiga'],
-            $b['sexo'],
-            substr($b['raza'] ?? 'N/A', 0, 10),
-            $cat['subcategoria'],
-            $b['peso_entrada'],
-            $cat['precio_kg'],
-            $cat['precio_total']);
+        $contenido .= $verPrecios
+            ? sprintf("%-15s %-4s %-10s %-12s %-8.2f %-10.2f %-12.2f\n", $b['id_siniiga'], $b['sexo'], substr($b['raza'] ?? 'N/A', 0, 10),
+                      $cat['subcategoria'], $b['peso_entrada'], $cat['precio_kg'], $cat['precio_total'])
+            : sprintf("%-15s %-4s %-10s %-12s %-8.2f\n", $b['id_siniiga'], $b['sexo'], substr($b['raza'] ?? 'N/A', 0, 10),
+                      $cat['subcategoria'], $b['peso_entrada']);
     }
     
     $contenido .= str_repeat("-", 85) . "\n";
-    $contenido .= sprintf("TOTAL: %d animales | Peso: %.2f kg | Valor: $%.2f MXN\n\n", 
-        $totalAnimales, $pesoTotal, $valorTotal);
+    $contenido .= sprintf("TOTAL: %d animales | Peso: %.2f kg", $totalAnimales, $pesoTotal)
+        . ($verPrecios ? sprintf(" | Valor: $%.2f MXN", $valorTotal) : '') . "\n\n";
     $contenido .= "Contacto: 657-136-32-83\n";
     $contenido .= "===============================================\n";
     
@@ -71,7 +75,7 @@ function generarArchivoLote($recepcion_id, $bovinos, $datosRecepcion) {
         'nombre' => $nombre,
         'total_animales' => $totalAnimales,
         'peso_total' => $pesoTotal,
-        'valor_total' => $valorTotal
+        'valor_total' => archivosConPrecios() ? $valorTotal : null
     ];
 }
 
@@ -149,11 +153,11 @@ function generarActaRecepcion($recepcion_id, $bovinos, $bajas, $datosRecepcion) 
     $contenido .= "\n";
     $contenido .= sprintf("%-40s %d\n", "Machos:", $machos);
     $contenido .= sprintf("%-40s %d\n", "Hembras:", $hembras);
-    $contenido .= sprintf("%-40s %d\n", "En hospital:", $enHospital);
+    $contenido .= sprintf("%-40s %d\n", "En cuarentena:", $enHospital);
     $contenido .= "\n";
     $contenido .= sprintf("%-40s %.2f kg\n", "Peso total recibido:", $pesoTotal);
     $contenido .= sprintf("%-40s %.2f kg\n", "Peso promedio:", $totalRecibidos > 0 ? $pesoTotal / $totalRecibidos : 0);
-    $contenido .= sprintf("%-40s $%.2f MXN\n", "Valor estimado:", $valorTotal);
+    if (archivosConPrecios()) $contenido .= sprintf("%-40s $%.2f MXN\n", "Valor estimado:", $valorTotal);
     $contenido .= "\n";
     
     // Detalle de muertos
@@ -200,7 +204,7 @@ function generarActaRecepcion($recepcion_id, $bovinos, $bajas, $datosRecepcion) 
     
     foreach ($bovinosVivos as $b) {
         $cat = categorizarBovino($b['sexo'], $b['peso_entrada']);
-        $estado = !empty($b['en_hospital']) ? 'HOSPITAL' : 'SANO';
+        $estado = !empty($b['en_hospital']) ? 'CUARENTENA' : 'SANO';
         $contenido .= sprintf("%-15s %-4s %-10s %-12s %-8.2f %-10s\n",
             $b['id_siniiga'],
             $b['sexo'],
@@ -211,8 +215,8 @@ function generarActaRecepcion($recepcion_id, $bovinos, $bajas, $datosRecepcion) 
     }
     
     $contenido .= str_repeat("-", 75) . "\n";
-    $contenido .= sprintf("TOTAL: %d animales | Peso: %.2f kg | Valor: $%.2f MXN\n\n", 
-        $totalRecibidos, $pesoTotal, $valorTotal);
+    $contenido .= sprintf("TOTAL: %d animales | Peso: %.2f kg", $totalRecibidos, $pesoTotal)
+        . (archivosConPrecios() ? sprintf(" | Valor: $%.2f MXN", $valorTotal) : '') . "\n\n";
     $contenido .= "Contacto: 657-136-32-83\n";
     $contenido .= "===============================================\n";
     
@@ -226,7 +230,7 @@ function generarActaRecepcion($recepcion_id, $bovinos, $bajas, $datosRecepcion) 
         'total_muertos' => $totalMuertos,
         'total_devueltos' => $totalDevueltos,
         'peso_total' => $pesoTotal,
-        'valor_total' => $valorTotal
+        'valor_total' => archivosConPrecios() ? $valorTotal : null
     ];
 }
  
@@ -247,15 +251,13 @@ function generarArchivoCSV($recepcion_id, $bovinos, $datosRecepcion) {
     $fp = fopen($ruta, 'w');
     fprintf($fp, chr(0xEF) . chr(0xBB) . chr(0xBF));
     
-    fputcsv($fp, [
-        'SINIIGA', 'Sexo', 'Raza', 'Color', 'Edad (meses)',
-        'Peso (kg)', 'Categoria', 'Subcategoria',
-        'Precio/kg', 'Subtotal'
-    ]);
+    $verPrecios = archivosConPrecios();
+    fputcsv($fp, array_merge(['SINIIGA', 'Sexo', 'Raza', 'Color', 'Edad (meses)', 'Peso (kg)', 'Categoria', 'Subcategoria'],
+                             $verPrecios ? ['Precio/kg', 'Subtotal'] : []));
     
     foreach ($bovinos as $b) {
         $cat = categorizarBovino($b['sexo'], $b['peso_entrada']);
-        fputcsv($fp, [
+        fputcsv($fp, array_merge([
             $b['id_siniiga'],
             $b['sexo'] === 'M' ? 'Macho' : 'Hembra',
             $b['raza'] ?? '',
@@ -264,9 +266,7 @@ function generarArchivoCSV($recepcion_id, $bovinos, $datosRecepcion) {
             $b['peso_entrada'],
             $cat['categoria'],
             $cat['subcategoria'],
-            $cat['precio_kg'],
-            $cat['precio_total']
-        ]);
+        ], $verPrecios ? [$cat['precio_kg'], $cat['precio_total']] : []));
     }
     
     fclose($fp);

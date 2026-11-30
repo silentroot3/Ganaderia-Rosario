@@ -24,13 +24,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$puede) throw new Exception('No tienes permiso para preparar mezclas');
         exigirCSRF();
         if (($_POST['accion'] ?? '') === 'preparar') {
-            $r = prepararMezcla($db, (int)$_POST['dieta_id'], (float)$_POST['toneladas'], $_SESSION['user_id']);
+            // Siempre lo exacto de todos los corrales de la dieta para esta comida
+            $hx = in_array($_POST['horario'] ?? '', ['mañana', 'tarde'], true) ? $_POST['horario'] : horarioActual();
+            $r = prepararMezclaComida($db, (int)$_POST['dieta_id'], date('Y-m-d'), $hx, $_SESSION['user_id']);
             foreach ($r['bajos'] as $b) {
-                $msgB = "Stock bajo de {$b['nombre']}: quedan " . number_format($b['queda'], 1) . " kg. Solicite mas.";
-                crearAlerta('stock_bajo', $msgB, 'alimentador', null, null, $b['ingrediente_id']);
-                crearAlerta('stock_bajo', $msgB, 'admin', null, null, $b['ingrediente_id']);
+                crearAlerta('stock_bajo', "Stock bajo de {$b['nombre']}: quedan " . number_format($b['queda'], 1) . " kg. Hay que pedir.", 'admin', null, null, $b['ingrediente_id']);
             }
-            $msg = "Mezcla #{$r['id']} preparada: " . number_format((float)$_POST['toneladas'] * 1000, 0) . ' kg listos para servir';
+            header('Location: ' . BASE_URL . '/alimentacion/repartir?horario=' . urlencode($hx) . '&dieta=' . (int)$_POST['dieta_id']
+                . '&msg=' . urlencode("Mezcla #{$r['id']} preparada: " . number_format($r['kg'], 0) . " kg para {$r['corrales']} corral(es)"));
+            exit;
         } elseif (($_POST['accion'] ?? '') === 'cerrar') {
             $kg = cerrarMezcla($db, (int)$_POST['mezcla_id'], $_SESSION['user_id']);
             $msg = $kg > 0 ? 'Mezcla cerrada: ' . number_format($kg, 1) . ' kg que sobraron regresaron al inventario' : 'Mezcla cerrada (se sirvio completa)';
@@ -46,9 +48,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $dietas = dietasActivas($db);
-// Lo que falta servir hoy (mañana + tarde, solo corrales que aun no comen) por dieta
-$necesario = [];
-foreach (['mañana', 'tarde'] as $hx) foreach (planReparto($db, $hx) as $did => $p) $necesario[$did] = ($necesario[$did] ?? 0) + $p['pendiente'];
+$horario = in_array($_GET['horario'] ?? '', ['mañana', 'tarde'], true) ? $_GET['horario'] : horarioActual();
+$itin = itinerarioComida($db, date('Y-m-d'), $horario);
 $abiertas = mezclasAbiertas($db);
 $preparado = kgMezclaPorDieta($db);
 $historial = $db->query("
@@ -71,45 +72,53 @@ require_once __DIR__ . '/../../includes/header.php';
 <div style="margin-bottom: 20px; display: flex; gap: 10px; flex-wrap: wrap;">
     <a href="<?= BASE_URL ?>/alimentacion" class="btn btn-secondary">Volver</a>
     <a href="<?= BASE_URL ?>/alimentacion/dietas" class="btn btn-secondary">Ver dietas</a>
-    <a href="<?= BASE_URL ?>/alimentacion/repartir" class="btn btn-primary">Repartir comida</a>
+    <a href="<?= BASE_URL ?>/alimentacion/repartir" class="btn btn-primary">Itinerario de hoy</a>
 </div>
 
-<div class="stats-grid" style="margin-bottom: 25px;">
-    <?php foreach ($dietas as $d): $nec = $necesario[$d['id']] ?? 0; $prep = $preparado[$d['id']] ?? 0; ?>
-    <div class="stat-card <?= $prep >= $nec ? 'green' : 'yellow' ?>">
-        <div class="stat-label"><?= h($d['nombre']) ?></div>
-        <div class="stat-value" style="font-size: 1.4rem;"><?= number_format($prep, 0) ?> kg</div>
-        <div class="stat-desc">listos · faltan servir hoy <?= number_format($nec, 0) ?> kg<?= $prep > $nec && $prep > 0 ? ' · sobran ' . number_format($prep - $nec, 0) . ' kg' : ($nec > $prep ? ' · preparar ' . number_format($nec - $prep, 0) . ' kg' : '') ?></div>
+<div class="table-container" style="margin-bottom: 25px;">
+    <div class="table-header">
+        <div><h2>Preparar mezcla · comida de la <?= h($horario) ?></h2>
+            <small class="muted">Se prepara una sola mezcla por dieta con lo exacto que les toca a todos sus corrales. Después se reparte desde el itinerario.</small></div>
+        <div class="segmentado">
+            <?php foreach (['mañana', 'tarde'] as $hx): ?><a href="?horario=<?= urlencode($hx) ?>" class="<?= $horario === $hx ? 'on' : '' ?>"><?= ucfirst($hx) ?></a><?php endforeach; ?>
+        </div>
+    </div>
+    <?php if (!$itin): ?><p style="padding:20px;color:var(--tenue);">Ningún corral con animales tiene dieta asignada.</p><?php endif; ?>
+    <?php foreach ($itin as $did => $g): $pend = array_filter($g['corrales'], fn($c) => !$c['servido'] && !$c['linea']); ?>
+    <div class="mz-dieta">
+        <div class="mz-cab">
+            <div><strong><?= h($g['dieta']['nombre']) ?></strong> · <?= count($g['corrales']) ?> corral(es)
+                <div class="muted" style="font-size:.85rem;"><?= $pend ? h(implode(', ', array_map(fn($c) => $c['nombre'] . ' ' . number_format($c['kg'], 0) . ' kg', $pend))) : 'Todos sus corrales ya tienen mezcla o ya comieron' ?></div></div>
+            <?php if ($pend && $puede): ?>
+            <form method="POST" onsubmit="return confirm('Preparar <?= number_format($g['por_preparar'], 0) ?> kg de <?= h($g['dieta']['nombre']) ?> para <?= count($pend) ?> corral(es)?');">
+                <?= csrfField() ?><input type="hidden" name="accion" value="preparar"><input type="hidden" name="dieta_id" value="<?= $did ?>"><input type="hidden" name="horario" value="<?= h($horario) ?>">
+                <button class="btn btn-primary">Preparar <?= number_format($g['por_preparar'], 0) ?> kg</button>
+            </form>
+            <?php elseif ($pend): ?><strong><?= number_format($g['por_preparar'], 0) ?> kg</strong>
+            <?php else: ?><span class="chip chip-verde">Lista</span><?php endif; ?>
+        </div>
+        <?php if ($pend && $g['dieta']['receta']): ?>
+        <table class="mz-receta">
+            <thead><tr><th>Sale de bodega</th><th>%</th><th>Cantidad</th><th>En bodega</th></tr></thead>
+            <tbody>
+            <?php foreach (desgloseMezcla($g['dieta'], $g['por_preparar']) as $x): $falta = $x['kg'] > $x['stock']; ?>
+                <tr<?= $falta ? ' style="color:#dc3545;font-weight:700;"' : '' ?>><td><?= h($x['nombre']) ?></td><td><?= (float)$x['porcentaje'] ?> %</td>
+                    <td><?= number_format($x['kg'], 1) ?> kg</td><td><?= number_format($x['stock'], 0) ?> kg<?= $falta ? ' (no alcanza)' : '' ?></td></tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+        <?php endif; ?>
     </div>
     <?php endforeach; ?>
 </div>
-
-<?php if ($puede): ?>
-<div class="table-container" style="margin-bottom: 25px;">
-    <div class="table-header"><h2>Preparar mezcla</h2></div>
-    <form method="POST" style="padding: 20px;" id="formMezcla">
-        <?= csrfField() ?><input type="hidden" name="accion" value="preparar">
-        <div style="display: grid; grid-template-columns: 2fr 1fr auto; gap: 15px; align-items: end;">
-            <div>
-                <label style="<?= ESTILO_LABEL ?>">Dieta *</label>
-                <select name="dieta_id" id="selDieta" required style="<?= ESTILO_INPUT ?>">
-                    <option value="">-- Seleccionar --</option>
-                    <?php foreach ($dietas as $d): ?>
-                        <option value="<?= $d['id'] ?>" data-falta="<?= max(0, ceil((($necesario[$d['id']] ?? 0) - ($preparado[$d['id']] ?? 0)) / 10) * 10 / 1000) ?>" data-hay="<?= round($preparado[$d['id']] ?? 0) ?>" <?= $dietaSel === (int)$d['id'] ? 'selected' : '' ?>><?= h($d['nombre']) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <div>
-                <label style="<?= ESTILO_LABEL ?>">Toneladas *</label>
-                <input type="number" name="toneladas" id="inpTon" step="0.01" min="0.01" required value="<?= h($_POST['toneladas'] ?? '1') ?>" style="<?= ESTILO_INPUT ?>">
-            </div>
-            <button type="submit" class="btn btn-primary" style="padding: 11px 25px;">Preparar</button>
-        </div>
-        <small id="sugerencia" style="display:block; margin-top:6px; color:#0b4f86;"></small>
-        <div id="desglose" style="margin-top: 15px;" hidden></div>
-    </form>
-</div>
-<?php endif; ?>
+<style>
+.mz-dieta { padding: 14px 20px; border-top: 1px solid var(--linea); }
+.mz-cab { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+.mz-receta { margin-top: 10px; font-size: .88rem; }
+.segmentado { display: inline-flex; background: var(--superficie); border: 1px solid var(--linea-fuerte); border-radius: 8px; padding: 3px; gap: 3px; }
+.segmentado a { padding: 6px 14px; border-radius: 6px; font-size: .86rem; color: var(--texto-2); }
+.segmentado a.on { background: var(--azul); color: #fff; }
+</style>
 
 <div class="table-container" style="margin-bottom: 25px;">
     <div class="table-header"><h2>Mezclas abiertas (<?= count($abiertas) ?>)</h2></div>
@@ -138,7 +147,7 @@ require_once __DIR__ . '/../../includes/header.php';
         </tbody>
     </table>
     <?php else: ?>
-        <p style="padding: 20px; color: var(--tenue);">No hay mezcla preparada. Prepara una para poder servir comida.</p>
+        <p style="padding: 20px; color: var(--tenue);">No hay mezclas abiertas.</p>
     <?php endif; ?>
 </div>
 
@@ -158,32 +167,6 @@ require_once __DIR__ . '/../../includes/header.php';
 </div>
 <?php endif; ?>
 
-<?php if ($puede): ?>
-<script>
-(function () {
-    var RECETAS = <?= json_encode($recetasJs, JSON_FORCE_OBJECT | JSON_HEX_TAG | JSON_UNESCAPED_UNICODE) ?>;
-    var sel = document.getElementById('selDieta'), ton = document.getElementById('inpTon'), des = document.getElementById('desglose'), sug = document.getElementById('sugerencia');
-    function calc() {
-        var r = RECETAS[sel.value], kg = (parseFloat(ton.value) || 0) * 1000;
-        var op = sel.options[sel.selectedIndex];
-        var hay = op ? +op.dataset.hay || 0 : 0;
-        sug.textContent = !op || !op.value ? '' : (hay > 0 ? 'Ya hay ' + hay.toLocaleString('es-MX') + ' kg de esta dieta preparados (se reparten primero, sin perderse). ' : '')
-            + (op.dataset.falta > 0 ? 'Para terminar el dia faltan ' + op.dataset.falta + ' t.' : 'Con lo que hay alcanza para hoy; no hace falta preparar mas.');
-        if (op && op.value && op.dataset.falta > 0 && !ton.dataset.tocado) ton.value = op.dataset.falta;
-        if (!r || !kg) { des.hidden = true; return; }
-        des.hidden = false;
-        var filas = Object.keys(r).map(function (k) {
-            var x = r[k], n = kg * x.p / 100, falta = n > x.s;
-            return '<tr style="' + (falta ? 'color:#dc3545;font-weight:700;' : '') + '"><td>' + x.n + '</td><td style="text-align:right;">' + x.p + ' %</td><td style="text-align:right;">'
-                + n.toLocaleString('es-MX', {maximumFractionDigits: 1}) + ' kg</td><td style="text-align:right;">' + x.s.toLocaleString('es-MX') + ' kg' + (falta ? ' (no alcanza)' : '') + '</td></tr>';
-        }).join('');
-        des.innerHTML = '<table><thead><tr><th>Sale de bodega</th><th style="text-align:right;">%</th><th style="text-align:right;">Cantidad</th><th style="text-align:right;">En bodega</th></tr></thead><tbody>' + filas
-            + '</tbody><tfoot><tr style="font-weight:700;"><td>Total</td><td></td><td style="text-align:right;">' + kg.toLocaleString('es-MX') + ' kg</td><td></td></tr></tfoot></table>';
-    }
-    ton.addEventListener('input', function () { ton.dataset.tocado = 1; });
-    sel.addEventListener('change', calc); ton.addEventListener('input', calc); calc();
-})();
-</script>
-<?php endif; ?>
+
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

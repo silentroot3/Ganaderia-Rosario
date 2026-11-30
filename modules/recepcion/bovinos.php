@@ -23,7 +23,15 @@ if (!isset($_SESSION['user_id'])) {
 $error = '';
 $exito = '';
 
+// Permiso ANTES de procesar el formulario (no solo al mostrar la pantalla)
+Permisos::protegerPagina('recepcion', 'crear');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Token de seguridad: el formulario debe venir de esta misma pagina
+    if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
+        header('Location: ' . strtok($_SERVER['REQUEST_URI'], '#') . (strpos($_SERVER['REQUEST_URI'], '?') !== false ? '&' : '?') . 'msg=' . urlencode('La pagina habia expirado. Revisa los datos y vuelve a intentarlo.'));
+        exit;
+    }
     try {
         $db = Database::getInstance()->getConnection();
         $accion = $_POST['accion'] ?? '';
@@ -79,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $motivoHospital = trim($_POST['motivo_hospital'] ?? '');
                 
                 if ($esEnfermo && empty($motivoHospital)) {
-                    throw new Exception('Debe indicar el motivo para enviar a hospital');
+                    throw new Exception('Debe indicar el motivo para enviar a cuarentena');
                 }
                 
                 $corral = encontrarCorralAdecuado($sexo, $peso, $esEnfermo);
@@ -327,7 +335,7 @@ foreach ($bovinos as $b) {
     </div>
 
     <div class="stat-card yellow">
-        <div class="stat-label">En hospital</div>
+        <div class="stat-label">En cuarentena</div>
         <div class="stat-value"><?= $enHospital ?></div>
     </div>
 
@@ -340,6 +348,7 @@ foreach ($bovinos as $b) {
     </div>
     
     <form method="POST" id="formBovino" style="padding: 25px;">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
         <input type="hidden" name="accion" value="agregar">
         
         <!-- Selector de estado -->
@@ -419,7 +428,7 @@ foreach ($bovinos as $b) {
             <label style="display: flex; align-items: center; font-weight: 600; cursor: pointer;">
                 <input type="checkbox" name="es_enfermo" id="es_enfermo" value="1" 
                        onchange="toggleHospital()" style="margin-right: 10px; transform: scale(1.3);">
-                Enviar directo a HOSPITAL (enfermo / herido)
+                Enviar directo a CUARENTENA (enfermo / herido)
             </label>
             
             <div id="hospitalFields" style="display: none; margin-top: 15px;">
@@ -505,7 +514,7 @@ foreach ($bovinos as $b) {
                     <span style="color: var(--tenue);">-</span>
                 <?php elseif (!empty($b['en_hospital'])): ?>
                     <span class="badge-rol badge-recepcionista">
-                        <?= htmlspecialchars($b['corral_nombre'] ?? 'HOSPITAL') ?>
+                        <?= htmlspecialchars($b['corral_nombre'] ?? 'CUARENTENA') ?>
                     </span>
                 <?php else: ?>
                     <span class="badge-rol badge-admin">
@@ -519,7 +528,7 @@ foreach ($bovinos as $b) {
                 <?php elseif ($b['estado'] === 'devuelto'): ?>
                     <strong style="color: var(--tenue);">DEVUELTO</strong>
                 <?php elseif (!empty($b['en_hospital'])): ?>
-                    <strong style="color: #dc3545;">Hospital</strong>
+                    <strong style="color: #dc3545;">Cuarentena</strong>
                 <?php else: ?>
                     <strong style="color: #28a745;">Sano</strong>
                 <?php endif; ?>
@@ -544,6 +553,7 @@ foreach ($bovinos as $b) {
 
 <div style="margin-top: 25px; text-align: right;">
     <form method="POST" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
         <input type="hidden" name="accion" value="finalizar">
         <button type="submit" class="btn btn-primary" style="padding: 12px 30px; font-size: 1rem;">
             Finalizar Recepcion y Generar Acta

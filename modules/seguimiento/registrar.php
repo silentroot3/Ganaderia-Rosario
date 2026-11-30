@@ -1,7 +1,7 @@
 <?php
 // ============================================
 // SEGUIMIENTO - Registrar pesajes (por corral completo o un animal)
-// GDP = (peso actual - peso anterior) / dias transcurridos
+// Ganancia diaria de peso = (peso actual - peso anterior) / dias transcurridos
 // ============================================
 
 require_once __DIR__ . '/../../includes/config.php';
@@ -10,7 +10,7 @@ require_once __DIR__ . '/../../includes/ui.php';
 $db = Database::getInstance()->getConnection();
 $error = '';
 
-/** GDP respecto al ultimo peso conocido (pesaje previo o peso de entrada) */
+/** Ganancia diaria de peso respecto al ultimo peso conocido (pesaje previo o peso de entrada) */
 function calcularGdp($db, $bovino_id, $peso, $fecha) {
     $stmt = $db->prepare("SELECT peso, fecha FROM pesajes WHERE bovino_id = ? AND fecha < ? ORDER BY fecha DESC, id DESC LIMIT 1");
     $stmt->execute([$bovino_id, $fecha]);

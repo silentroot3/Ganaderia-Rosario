@@ -54,7 +54,8 @@ function entradaMedicamento($medicamento_id, $cantidad, $precio, $lote, $caducid
         $db->prepare("
             INSERT INTO movimientos_medicamento (medicamento_id, tipo, cantidad, precio_unitario, referencia, usuario_id, proveedor_id)
             VALUES (?, 'entrada', ?, ?, ?, ?, ?)
-        ")->execute([$medicamento_id, $cantidad, $precio, $referencia, $usuario_id, proveedorId($db, $proveedor, 'medicamento')]);
+        ")->execute([$medicamento_id, $cantidad, $precio > 0 ? $precio : (float)($inv['precio_unitario'] ?? 0),   // sin precio capturado: el que ya se tenia
+                     $referencia, $usuario_id, proveedorId($db, $proveedor, 'medicamento')]);
 
         if ($propia) $db->commit();
     } catch (Exception $e) {
@@ -85,6 +86,11 @@ function entradaAlimento($ingrediente_id, $cantidad, $precio, $proveedor, $usuar
         }
         if ($precio > 0) {
             $db->prepare("UPDATE ingredientes SET precio_unitario = ? WHERE id = ?")->execute([$precio, $ingrediente_id]);
+        } else {
+            // Lo registro alguien que no ve precios: el movimiento usa el precio que ya se tenia (para los costos del admin)
+            $q = $db->prepare("SELECT COALESCE(precio_unitario, 0) FROM ingredientes WHERE id = ?");
+            $q->execute([$ingrediente_id]);
+            $precio = (float)$q->fetchColumn();
         }
         $db->prepare("
             INSERT INTO movimientos_inventario (ingrediente_id, tipo, cantidad, precio_unitario, proveedor, proveedor_id, referencia, usuario_id)

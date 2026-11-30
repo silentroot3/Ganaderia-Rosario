@@ -73,7 +73,7 @@ $porcentajeGlobal = $capacidadTotal > 0 ? ($ocupacionTotal / $capacidadTotal) * 
     </div>
 
     <div class="stat-card" style="border-left-color: #dc3545;">
-        <div class="stat-label">Hospital</div>
+        <div class="stat-label">Cuarentena</div>
         <div class="stat-value"><?= $totalHospital ?></div>
         <div class="stat-desc">Corrales de cuarentena</div>
     </div>
@@ -145,7 +145,7 @@ $porcentajeGlobal = $capacidadTotal > 0 ? ($ocupacionTotal / $capacidadTotal) * 
                 $porcentaje = $c['capacidad_maxima'] > 0 ? ($c['bovinos_actuales'] / $c['capacidad_maxima']) * 100 : 0;
                 $colorBarra = $porcentaje >= 90 ? '#dc3545' : ($porcentaje >= 70 ? '#fbc02d' : '#28a745');
 
-                $tipoLabel = $c['es_recepcion'] ? 'RECEPCION ' . strtoupper($c['tipo']) : ($c['es_hospital'] ? 'HOSPITAL' : ($c['es_venta'] ? 'VENTA' : $c['tipo']));
+                $tipoLabel = $c['es_recepcion'] ? 'RECEPCION ' . strtoupper($c['tipo']) : ($c['es_hospital'] ? 'CUARENTENA' : ($c['es_venta'] ? 'VENTA' : $c['tipo']));
                 $tipoColor = $c['es_recepcion'] ? '#8e44ad' : ($c['es_hospital'] ? '#dc3545' : ($c['es_venta'] ? '#43a047' : '#1e88e5'));
             ?>
             <tr>

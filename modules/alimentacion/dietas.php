@@ -49,7 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $n = 0;
             foreach (racionesCorrales($db) as $r) {
                 if ($r['sugerida'] && (!$r['dieta'] || $r['dieta']['id'] != $r['sugerida']['id'])) {
-                    asignarDietaCorral($db, $r['id'], $r['sugerida']['id'], $_SESSION['user_id']);
+                    cambiarDietaCorral($db, $r["id"], $r["sugerida"]["id"], $_SESSION["user_id"]);
                     $n++;
                 }
             }

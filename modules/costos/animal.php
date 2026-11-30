@@ -30,8 +30,6 @@ $ganado = $peso - (float)$b['peso_entrada'];
 $stmt = $db->prepare("SELECT t.*, m.nombre FROM tratamientos t INNER JOIN medicamentos m ON m.id = t.medicamento_id WHERE t.bovino_id = ? ORDER BY t.fecha_aplicacion");
 $stmt->execute([$id]); $trat = $stmt->fetchAll();
 
-$stmt = $db->prepare("SELECT * FROM costos WHERE bovino_id = ? ORDER BY fecha");
-$stmt->execute([$id]); $otros = $stmt->fetchAll();
 
 $venta = null;
 $stmt = $db->prepare("SELECT dv.*, v.folio, v.fecha FROM detalle_ventas dv INNER JOIN ventas v ON v.id = dv.venta_id WHERE dv.bovino_id = ? AND v.estado = 'activa' ORDER BY dv.id DESC LIMIT 1");
@@ -43,7 +41,6 @@ $minimo = $peso > 0 ? $c['total'] / $peso : 0;
 <div style="display:flex;gap:10px;margin-bottom:20px;">
     <a href="<?= BASE_URL ?>/costos" class="btn btn-secondary">Volver</a>
     <a href="<?= BASE_URL ?>/trazabilidad/ver?arete=<?= h($b['id_siniiga']) ?>" class="btn btn-secondary">Hoja de vida</a>
-    <a href="<?= BASE_URL ?>/costos/gasto?arete=<?= h($b['id_siniiga']) ?>" class="btn btn-primary">+ Gasto a este animal</a>
 </div>
 
 <div class="table-container" style="margin-bottom:25px;">
@@ -54,7 +51,6 @@ $minimo = $peso > 0 ? $c['total'] / $peso : 0;
             ['Compra', $c['compra'], $b['compra_folio'] ? 'Compra ' . $b['compra_folio'] : ''],
             ['Alimentacion', $c['alimentacion'], 'Repartido por dia en corral'],
             ['Medicinas', $c['veterinario'], count($trat) . ' tratamiento(s)'],
-            ['Otros gastos', $c['otros'], count($otros) . ' registro(s) + ' . dinero($c['generales']) . ' de gastos generales'],
             ['TOTAL INVERTIDO', $c['total'], 'Peso actual ' . number_format($peso, 1) . ' kg'],
             ['Precio minimo para no perder', $minimo, 'por kilo (total / peso actual)'],
         ];
@@ -84,13 +80,6 @@ $minimo = $peso > 0 ? $c['total'] / $peso : 0;
 </div>
 <?php endif; ?>
 
-<?php if ($otros): ?>
-<div class="table-container">
-    <div class="table-header"><h2>Otros gastos</h2></div>
-    <table><thead><tr><th>Fecha</th><th>Tipo</th><th>Descripcion</th><th>Monto</th></tr></thead><tbody>
-    <?php foreach ($otros as $o): ?><tr><td><?= fechaCorta($o['fecha']) ?></td><td><?= h($o['tipo']) ?></td><td><?= h($o['descripcion']) ?></td><td><?= dinero($o['monto']) ?></td></tr><?php endforeach; ?>
-    </tbody></table>
-</div>
-<?php endif; ?>
+
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

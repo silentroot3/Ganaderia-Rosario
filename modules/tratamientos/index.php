@@ -52,7 +52,7 @@ $verCostos = puedeVerPrecios();
 
 <div style="display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap;">
     <?php if (Permisos::puedeCrear('tratamientos')): ?>
-        <a href="<?= BASE_URL ?>/tratamientos/crear" class="btn btn-primary">+ Registrar tratamiento</a>
+        <?php if (Permisos::puedeCrear('sanidad')): ?><a href="<?= BASE_URL ?>/sanidad/agenda" class="btn btn-primary">Aplicar medicamento</a><?php endif; ?>
     <?php endif; ?>
     <a href="<?= BASE_URL ?>/tratamientos/inventario" class="btn btn-secondary">Inventario de medicamentos</a>
     <a href="<?= BASE_URL ?>/tratamientos?filtro=retiro" class="btn <?= $filtro === 'retiro' ? 'btn-primary' : 'btn-secondary' ?>">En retiro</a>

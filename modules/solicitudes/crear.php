@@ -8,6 +8,7 @@ require_once __DIR__ . '/../../includes/config.php';
 require_once __DIR__ . '/../../includes/alertas_lib.php';
 require_once __DIR__ . '/../../includes/ui.php';
 require_once __DIR__ . '/../../includes/proveedores_lib.php';
+require_once __DIR__ . '/../../includes/pedidos_lib.php';
 
 $db = Database::getInstance()->getConnection();
 $error = '';
@@ -23,6 +24,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Permisos::protegerPagina('solicitudes', 'crear');
         exigirCSRF();
 
+        $esAdmin = Permisos::esAdmin();
+        if ($esAdmin) {   // el admin hace el pedido directo: se valida antes de guardar nada
+            if (trim($_POST['proveedor'] ?? '') === '') throw new Exception('Indica a qué proveedor le haces el pedido');
+            if ((float)($_POST['costo_total'] ?? 0) <= 0) throw new Exception('Captura cuánto costó en total');
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['fecha_llegada'] ?? '')) throw new Exception('Indica qué día llega');
+        }
         $item = (int)($_POST['item_id'] ?? 0);
         $cantidad = (float)($_POST['cantidad'] ?? 0);
         $urgencia = in_array($_POST['urgencia'] ?? '', ['normal','alta','urgente'], true) ? $_POST['urgencia'] : 'normal';
@@ -40,19 +47,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$prod) throw new Exception('Producto no encontrado');
 
         $db->prepare("
-            INSERT INTO solicitudes_compra (folio, tipo, medicamento_id, ingrediente_id, cantidad, unidad, urgencia, motivo, proveedor_destino, proveedor_id, solicitante_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO solicitudes_compra (folio, tipo, medicamento_id, ingrediente_id, cantidad, unidad, urgencia, motivo, proveedor_destino, proveedor_id, rol_recibe, solicitante_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ")->execute(['TMP' . bin2hex(random_bytes(4)), $tipo,
                      $tipo === 'medicamento' ? $item : null, $tipo === 'alimento' ? $item : null,
-                     $cantidad, $prod['unidad'], $urgencia, trim($_POST['motivo'] ?? '') ?: null,
-                     trim($_POST['proveedor'] ?? '') ?: null, proveedorId($db, $_POST['proveedor'] ?? '', $tipo), $_SESSION['user_id']]);
+                     $cantidad, $prod['unidad'], $urgencia, mb_substr(trim($_POST['motivo'] ?? ''), 0, 255) ?: null,
+                     trim($_POST['proveedor'] ?? '') ?: null, proveedorId($db, $_POST['proveedor'] ?? '', $tipo), rolQueRecibe($tipo), $_SESSION['user_id']]);
         $id = (int)$db->lastInsertId();
         $folio = 'SOL-' . str_pad($id, 5, '0', STR_PAD_LEFT);
         $db->prepare("UPDATE solicitudes_compra SET folio = ? WHERE id = ?")->execute([$folio, $id]);
 
+        if ($esAdmin) {
+            marcarPedido($db, $id, $_POST['proveedor'], $_POST['costo_total'], $_POST['fecha_llegada'], $_SESSION['user_id']);
+            header('Location: ' . BASE_URL . '/solicitudes?msg=' . urlencode("Pedido $folio hecho. Se avisó al " . rolQueRecibe($tipo) . ' el día que llega.'));
+            exit;
+        }
+        // Una alerta por solicitud: se marca como atendida cuando el admin la contesta
         crearAlerta('solicitud_compra',
             ($urgencia === 'urgente' ? 'URGENTE: ' : '') . "Solicitud $folio: se necesitan " . number_format($cantidad, 1)
-            . " {$prod['unidad']} de {$prod['nombre']}.", 'admin');
+            . " {$prod['unidad']} de {$prod['nombre']}.", 'admin', null, null, null, ['solicitud_id' => $id]);
         registrarLog($_SESSION['user_id'], 'solicitud_compra', "$folio {$prod['nombre']}");
 
         header('Location: ' . BASE_URL . '/solicitudes?msg=' . urlencode("Solicitud $folio enviada al administrador"));
@@ -70,8 +83,10 @@ require_once __DIR__ . '/../../includes/header.php';
 $medicamentos = $db->query("SELECT id, nombre FROM medicamentos WHERE activo = 1 ORDER BY nombre")->fetchAll();
 $ingredientes = $db->query("SELECT id, nombre FROM ingredientes WHERE activo = 1 ORDER BY nombre")->fetchAll();
 $lista = $tipo === 'medicamento' ? $medicamentos : $ingredientes;
+$etiquetas = ['medicamento' => 'Medicamento', 'alimento' => 'Alimento'];
 $preId = (int)($_POST['item_id'] ?? ($_GET['id'] ?? 0));
 $provPorItem = proveedoresPorProducto($db, $tipo);
+$tipoProv = $tipo;
 $verPrecios = puedeVerPrecios();
 ?>
 
@@ -82,7 +97,7 @@ $verPrecios = puedeVerPrecios();
     <?php if (count($tiposPermitidos) > 1): ?>
     <div style="padding:20px 25px 0;display:flex;gap:10px;">
         <?php foreach ($tiposPermitidos as $t): ?>
-            <a class="btn btn-sm <?= $tipo === $t ? 'btn-primary' : 'btn-secondary' ?>" href="<?= BASE_URL ?>/solicitudes/crear?tipo=<?= $t ?>"><?= ucfirst($t) ?></a>
+            <a class="btn btn-sm <?= $tipo === $t ? 'btn-primary' : 'btn-secondary' ?>" href="<?= BASE_URL ?>/solicitudes/crear?tipo=<?= $t ?>"><?= $etiquetas[$t] ?></a>
         <?php endforeach; ?>
     </div>
     <?php endif; ?>
@@ -96,7 +111,7 @@ $verPrecios = puedeVerPrecios();
                 <?php foreach ($lista as $i): ?><option value="<?= $i['id'] ?>" <?= $preId === (int)$i['id'] ? 'selected' : '' ?>><?= h($i['nombre']) ?></option><?php endforeach; ?>
             </select>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-bottom:15px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:15px;margin-bottom:15px;">
             <div><label style="<?= ESTILO_LABEL ?>">Cantidad requerida *</label><input type="number" name="cantidad" step="0.01" min="0.01" required value="<?= h($_POST['cantidad'] ?? ($_GET['cantidad'] ?? '')) ?>" style="<?= ESTILO_INPUT ?>"></div>
             <div><label style="<?= ESTILO_LABEL ?>">Urgencia</label>
                 <select name="urgencia" style="<?= ESTILO_INPUT ?>">
@@ -105,16 +120,23 @@ $verPrecios = puedeVerPrecios();
         </div>
         <div id="provConocidos" class="prov-conocidos" hidden></div>
         <div style="margin-bottom:15px;">
-            <label style="<?= ESTILO_LABEL ?>">Proveedor sugerido <small class="muted">(opcional, el administrador decide)</small></label>
-            <input type="text" name="proveedor" id="inpProv" list="dl-prov-<?= h($tipo) ?>" autocomplete="off" value="<?= h($_POST['proveedor'] ?? '') ?>" placeholder="Escribe o elige un proveedor" style="<?= ESTILO_INPUT ?>">
-            <?= datalistProveedores($db, $tipo) ?>
-            <small class="muted"><a href="<?= BASE_URL ?>/proveedores?tipo=<?= h($tipo) ?>" target="_blank">Ver todos los proveedores de <?= h($tipo) ?></a></small>
+            <label style="<?= ESTILO_LABEL ?>"><?= Permisos::esAdmin() ? 'Proveedor *' : 'Proveedor sugerido <small class="muted">(opcional, el administrador decide)</small>' ?></label>
+            <input type="text" name="proveedor" id="inpProv" list="dl-prov-<?= h($tipoProv) ?>" autocomplete="off" value="<?= h($_POST['proveedor'] ?? '') ?>" placeholder="Escribe o elige un proveedor" style="<?= ESTILO_INPUT ?>">
+            <?= datalistProveedores($db, $tipoProv) ?>
+            <small class="muted"><a href="<?= BASE_URL ?>/proveedores?tipo=<?= h($tipoProv) ?>" target="_blank">Ver todos los proveedores de <?= h($tipoProv) ?></a></small>
         </div>
+        <?php if (Permisos::esAdmin()): ?>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:15px;margin-bottom:15px;">
+            <div><label style="<?= ESTILO_LABEL ?>">Costo total de la compra *</label><input type="number" name="costo_total" step="0.01" min="0.01" required value="<?= h($_POST['costo_total'] ?? '') ?>" placeholder="$" style="<?= ESTILO_INPUT ?>"></div>
+            <div><label style="<?= ESTILO_LABEL ?>">Día en que llega *</label><input type="date" name="fecha_llegada" required min="<?= date('Y-m-d') ?>" value="<?= h($_POST['fecha_llegada'] ?? date('Y-m-d', strtotime('+2 day'))) ?>" style="<?= ESTILO_INPUT ?>"></div>
+        </div>
+        <p class="muted" style="font-size:.85rem;margin-bottom:15px;">Al guardar se avisa al <?= $tipo === 'alimento' ? 'alimentador' : 'veterinario' ?> qué día llega. Cuando llegue, él solo marca "Ya llegó".</p>
+        <?php endif; ?>
         <div style="margin-bottom:20px;">
             <label style="<?= ESTILO_LABEL ?>">Motivo / comentarios</label>
             <textarea name="motivo" rows="3" style="<?= ESTILO_INPUT ?>"><?= h($_POST['motivo'] ?? ($_GET['motivo'] ?? '')) ?></textarea>
         </div>
-        <div style="text-align:right;"><button class="btn btn-primary" type="submit">Enviar al administrador</button></div>
+        <div style="text-align:right;"><button class="btn btn-primary" type="submit"><?= Permisos::esAdmin() ? 'Hacer pedido' : 'Enviar al administrador' ?></button></div>
     </form>
 </div>
 

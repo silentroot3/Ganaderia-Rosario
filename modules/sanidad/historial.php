@@ -89,7 +89,7 @@ $estadoActual = $estadosLabels[$bovino['estado']] ?? ['label' => $bovino['estado
 $tiposMovimiento = [
     'recepcion' => 'Recepcion',
     'clasificacion' => 'Clasificacion',
-    'hospital' => 'Envio a hospital',
+    'hospital' => 'Envio a cuarentena',
     'alta' => 'Alta medica',
     'venta' => 'Venta',
     'regreso' => 'Regreso',
@@ -149,7 +149,7 @@ $tiposMovimiento = [
     
     <?php if ($bovino['en_hospital']): ?>
     <div style="padding: 20px; background: var(--f-rojo); margin: 0 20px 20px; border-radius: 8px;">
-        <div style="font-size: 0.75rem; color: var(--t-rojo); text-transform: uppercase; font-weight: 600;">Motivo en hospital</div>
+        <div style="font-size: 0.75rem; color: var(--t-rojo); text-transform: uppercase; font-weight: 600;">Motivo de cuarentena</div>
         <div style="font-size: 1.1rem; margin-top: 4px; color: var(--t-rojo); font-weight: 600;">
             <?= htmlspecialchars($bovino['motivo_hospital'] ?? 'Sin especificar') ?>
         </div>

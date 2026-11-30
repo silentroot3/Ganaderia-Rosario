@@ -63,6 +63,7 @@ require_once __DIR__ . '/functions.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/auth_middleware.php';
 require_once __DIR__ . '/permisos.php';   // clase Permisos disponible en todo el sistema (editar.php la usa antes del header)
+require_once __DIR__ . '/categoria_edad.php';   // edad que avanza sola (edadActual, edadVenta, sqlEdadActual)
 
 // VERIFICAR EXPIRACIÓN DE SESIÓN
 if (isset($_SESSION['user_id']) && isset($_SESSION['last_activity'])) {
@@ -77,8 +78,15 @@ if (isset($_SESSION['user_id']) && isset($_SESSION['last_activity'])) {
 // VERIFICAR SESIÓN ACTIVA
 if (isset($_SESSION['user_id']) && isset($_SESSION['session_token'])) {
     if (!verificarSesionActiva($_SESSION['user_id'], $_SESSION['session_token'])) {
+        // Si el token existe pero fue desactivado, la cuenta se abrio en otro equipo (o el admin la cerro)
+        $__motivo = 'session_expired=1';
+        try {
+            $__s = Database::getInstance()->fetchOne("SELECT activo FROM sesiones WHERE usuario_id = ? AND token = ?",
+                                                     [$_SESSION['user_id'], $_SESSION['session_token']]);
+            if ($__s && (int)$__s['activo'] === 0) $__motivo = 'otra_sesion=1';
+        } catch (Exception $e) {}
         cerrarSesion();
-        header('Location: ' . BASE_URL . '/login?session_expired=1');
+        header('Location: ' . BASE_URL . '/login?' . $__motivo);
         exit;
     }
 }

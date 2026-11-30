@@ -112,7 +112,7 @@ function celdaComida($c, $fecha, $corral_id, $horario, $puedeServir) {
         </div>
         <div style="color: <?= $color ?>; font-weight: 600; font-size: 0.82rem;"><?= h($texto) ?></div>
         <?php if (!$x && $puedeServir && $fecha === date('Y-m-d')): ?>
-            <a class="btn btn-primary btn-sm" style="margin-top:5px;" href="<?= BASE_URL ?>/alimentacion/registrar?corral_id=<?= $corral_id ?>&horario=<?= urlencode($horario) ?>">Servir</a>
+            <a class="btn btn-primary btn-sm" style="margin-top:5px;" href="<?= BASE_URL ?>/alimentacion/repartir?horario=<?= urlencode($horario) ?>">Ir al itinerario</a>
         <?php endif; ?>
     </div>
     <?php return ob_get_clean();
@@ -127,7 +127,7 @@ function celdaComida($c, $fecha, $corral_id, $horario, $puedeServir) {
 
 <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:20px;">
     <a href="<?= BASE_URL ?>/alimentacion" class="btn btn-secondary">Volver</a>
-    <?php if ($puedeServir): ?><a href="<?= BASE_URL ?>/alimentacion/registrar" class="btn btn-primary">Registrar comida</a><?php endif; ?>
+    <?php if ($puedeServir): ?><a href="<?= BASE_URL ?>/alimentacion/repartir" class="btn btn-primary">Itinerario de hoy</a><?php endif; ?>
     <form method="GET" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-left:auto;">
         <input type="date" name="fecha" value="<?= h($fecha) ?>" max="<?= $hoy ?>" onchange="this.form.submit()" style="<?= ESTILO_INPUT ?> width:auto;">
         <select name="corral" onchange="this.form.submit()" style="<?= ESTILO_INPUT ?> width:auto;">

@@ -44,8 +44,19 @@ if ($compra['estado'] !== 'pendiente') {
 $error = '';
 
 // Procesar POST
+// Permiso ANTES de procesar el formulario (no solo al mostrar la pantalla)
+Permisos::protegerPagina('compras', 'editar');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Token de seguridad: el formulario debe venir de esta misma pagina
+    if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
+        header('Location: ' . strtok($_SERVER['REQUEST_URI'], '#') . (strpos($_SERVER['REQUEST_URI'], '?') !== false ? '&' : '?') . 'msg=' . urlencode('La pagina habia expirado. Revisa los datos y vuelve a intentarlo.'));
+        exit;
+    }
     try {
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['fecha_llegada_estimada'] ?? '')) {
+            throw new Exception('Indica la fecha estimada de llegada');
+        }
         $db->beginTransaction();
 
         // Alta o actualizacion del proveedor por su UPP
@@ -139,6 +150,7 @@ require_once __DIR__ . '/../../../includes/header.php';
     <?php endif; ?>
     
     <form method="POST" style="padding: 30px;">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
         
         <?php compraProveedorCampos($db, [
             'upp'       => $_POST['proveedor_upp'] ?? $compra['origen_upp'] ?? '',
@@ -168,8 +180,8 @@ require_once __DIR__ . '/../../../includes/header.php';
             </div>
 
             <div>
-                <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">Fecha estimada de llegada</label>
-                <input type="date" name="fecha_llegada_estimada"
+                <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">Fecha estimada de llegada *</label>
+                <input type="date" name="fecha_llegada_estimada" required
                        value="<?= htmlspecialchars($compra['fecha_llegada_estimada'] ?? '') ?>"
                        style="width: 100%; padding: 10px; border: 1px solid var(--linea); border-radius: 6px;">
             </div>

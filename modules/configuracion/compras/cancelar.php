@@ -128,8 +128,8 @@ try {
     // Marcar alerta como leída
     $stmt = $db->prepare("
         UPDATE alertas 
-        SET leida = 1, leida_por = ?, fecha_lectura = NOW()
-        WHERE compra_id = ? AND tipo = 'compra_pendiente'
+        SET leida = 1, leida_por = ?, fecha_lectura = COALESCE(fecha_lectura, NOW()), atendida = 1, atendida_por = leida_por, fecha_atendida = NOW()
+        WHERE compra_id = ? AND tipo = 'compra_pendiente' AND atendida = 0
     ");
     $stmt->execute([$_SESSION['user_id'], $compra_id]);
     

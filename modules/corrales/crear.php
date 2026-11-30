@@ -17,7 +17,15 @@ if ($_SESSION['rol'] !== 'admin' && $_SESSION['rol'] !== 'clasificador') {
 
 $error = '';
 
+// Permiso ANTES de procesar el formulario (no solo al mostrar la pantalla)
+Permisos::protegerPagina('corrales', 'crear');
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // Token de seguridad: el formulario debe venir de esta misma pagina
+    if (!verificarCSRF($_POST['csrf_token'] ?? '')) {
+        header('Location: ' . strtok($_SERVER['REQUEST_URI'], '#') . (strpos($_SERVER['REQUEST_URI'], '?') !== false ? '&' : '?') . 'msg=' . urlencode('La pagina habia expirado. Revisa los datos y vuelve a intentarlo.'));
+        exit;
+    }
     try {
         $db = Database::getInstance()->getConnection();
 
@@ -25,8 +33,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $capacidad = (int)($_POST['capacidad_maxima'] ?? 0);
         $tipo = $_POST['tipo'] ?? '';
         $sexo = $_POST['sexo_permitido'] ?? 'Mixto';
-        $peso_min = $_POST['peso_min'] !== '' ? (float)$_POST['peso_min'] : null;
-        $peso_max = $_POST['peso_max'] !== '' ? (float)$_POST['peso_max'] : null;
+        $peso_min = ($_POST['peso_min'] ?? '') !== '' ? (float)$_POST['peso_min'] : null;
+        $peso_max = ($_POST['peso_max'] ?? '') !== '' ? (float)$_POST['peso_max'] : null;
         $es_hospital = isset($_POST['es_hospital']) ? 1 : 0;
         $es_venta = isset($_POST['es_venta']) ? 1 : 0;
 
@@ -81,12 +89,13 @@ require_once __DIR__ . '/../../includes/header.php';
     <?php endif; ?>
 
     <form method="POST" style="padding: 30px;">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(generarCSRF()) ?>">
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
             <div>
                 <label style="display: block; margin-bottom: 5px; font-weight: 600;">Nombre del corral *</label>
                 <input type="text" name="nombre" required
-                       placeholder="Ej: M-1, H-2, HOSPITAL-5"
+                       placeholder="Ej: M-1, H-2, CUARENTENA-5"
                        value="<?= htmlspecialchars($_POST['nombre'] ?? '') ?>"
                        style="width: 100%; padding: 10px; border: 1px solid var(--linea); border-radius: 6px;">
             </div>
@@ -147,7 +156,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 <input type="checkbox" name="es_hospital" value="1"
                        <?= isset($_POST['es_hospital']) ? 'checked' : '' ?>
                        style="margin-right: 10px; transform: scale(1.3);">
-                <span><strong>Corral de Hospital</strong> (cuarentena)</span>
+                <span><strong>Corral de cuarentena</strong> (animales enfermos)</span>
             </label>
 
             <label style="display: flex; align-items: center; cursor: pointer;">

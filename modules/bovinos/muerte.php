@@ -43,7 +43,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $r = registrarMuerte($db, $bovino_id, $_POST['fecha'] ?? '', $_POST['causa'] ?? '', trim($_POST['observaciones'] ?? ''), $_SESSION['user_id']);
         registrarLog($_SESSION['user_id'], 'bovino_muerte', "{$r['arete']}: {$_POST['causa']}");
         crearAlerta('otro', "Murio {$r['arete']} ({$_POST['causa']}). Perdida: " . dinero($r['costo']) . '.', 'admin', $bovino_id);
-        $msg = "Muerte de {$r['arete']} registrada. Perdida: " . dinero($r['costo'])
+        $msg = "Muerte de {$r['arete']} registrada" . (puedeVerPrecios() ? '. Perdida: ' . dinero($r['costo']) : '')
              . ($r['dosis'] ? ". {$r['dosis']} dosis apartadas regresaron al inventario" : '');
         header('Location: ' . BASE_URL . '/bovinos?msg=' . urlencode($msg));
         exit;
@@ -69,8 +69,8 @@ require_once __DIR__ . '/../../includes/header.php';
 
     <div style="padding: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 15px; background: var(--suave);">
         <div><small style="color:var(--tenue);">SEXO / CATEGORIA</small><div><strong><?= $bovino['sexo'] === 'M' ? 'Macho' : 'Hembra' ?> · <?= h($bovino['categoria']) ?></strong></div></div>
-        <div><small style="color:var(--tenue);">CORRAL</small><div><strong><?= h($bovino['corral'] ?? '-') ?><?= $bovino['en_hospital'] ? ' (hospital)' : '' ?></strong></div></div>
-        <div><small style="color:var(--tenue);">INVERTIDO HASTA HOY</small><div><strong style="color:#dc3545;"><?= dinero($costo['total']) ?></strong></div></div>
+        <div><small style="color:var(--tenue);">CORRAL</small><div><strong><?= h($bovino['corral'] ?? '-') ?><?= $bovino['en_hospital'] ? ' (cuarentena)' : '' ?></strong></div></div>
+        <?php if (puedeVerPrecios()): ?><div><small style="color:var(--tenue);">INVERTIDO HASTA HOY</small><div><strong style="color:#dc3545;"><?= dinero($costo['total']) ?></strong></div></div><?php endif; ?>
     </div>
 
     <form method="POST" style="padding: 25px;">
@@ -96,7 +96,7 @@ require_once __DIR__ . '/../../includes/header.php';
         </div>
 
         <div class="alert alert-info" style="margin-bottom: 15px;">
-            Al confirmar: el animal sale del corral, <?= dinero($costo['total']) ?> invertidos quedan como perdida en Reportes
+            Al confirmar: el animal sale del corral<?= puedeVerPrecios() ? ', ' . dinero($costo['total']) . ' invertidos quedan como perdida en Reportes' : ' y queda registrado como baja' ?>
             <?= $pendientes ? "y sus <strong>$pendientes dosis apartadas</strong> regresan al inventario" : '' ?>. No se puede deshacer.
         </div>
         <label style="display: flex; gap: 8px; align-items: center; margin-bottom: 20px; font-weight: 600;">

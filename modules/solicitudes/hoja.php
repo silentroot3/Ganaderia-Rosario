@@ -132,7 +132,6 @@ $estados = ['aprobada' => 'APROBADA (por pedir)', 'pedida' => 'PEDIDA AL PROVEED
         <div>Recibio</div>
     </div>
 
-    <p class="nota">Documento interno de control de compras. No sustituye a la factura fiscal (CFDI) del proveedor.</p>
 </div>
 </body>
 </html>

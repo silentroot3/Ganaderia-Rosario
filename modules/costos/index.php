@@ -34,22 +34,22 @@ $stmt->execute($params);
 $bovinos = $stmt->fetchAll();
 
 $costos = costosBovinos(array_map(fn($b) => (int)$b['id'], $bovinos));
-$tot = ['compra' => 0, 'alimentacion' => 0, 'veterinario' => 0, 'otros' => 0, 'total' => 0];
+$tot = ['compra' => 0, 'alimentacion' => 0, 'veterinario' => 0, 'total' => 0];
 foreach ($costos as $c) foreach ($tot as $k => $_) $tot[$k] += $c[$k];
 
-$generales = (float)$db->query("SELECT COALESCE(SUM(monto),0) FROM costos WHERE bovino_id IS NULL")->fetchColumn();
-$sinRepartir = gastosGeneralesSinRepartir();
+$especiales = gastosEspeciales();
 ?>
 
 <div class="stats-grid" style="margin-bottom:25px;">
     <div class="stat-card blue"><div class="stat-label">Compra</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($tot['compra']) ?></div></div>
     <div class="stat-card green"><div class="stat-label">Alimentacion</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($tot['alimentacion']) ?></div></div>
     <div class="stat-card yellow"><div class="stat-label">Veterinario</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($tot['veterinario']) ?></div></div>
-    <div class="stat-card purple"><div class="stat-label">Total invertido</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($tot['total']) ?></div><div class="stat-desc">Incluye <?= dinero($generales - $sinRepartir) ?> de gastos generales repartidos<?= $sinRepartir > 0 ? ' · ' . dinero($sinRepartir) . ' sin repartir' : '' ?></div></div>
+    <div class="stat-card purple"><div class="stat-label">Total invertido</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($tot['total']) ?></div><div class="stat-desc">compra + alimentación + medicamento</div></div>
 </div>
 
 <div style="display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap;align-items:center;">
-    <a href="<?= BASE_URL ?>/costos/gasto" class="btn btn-primary">+ Registrar gasto</a>
+    <a href="<?= BASE_URL ?>/costos/gasto" class="btn btn-secondary">+ Gasto especial del rancho</a>
+    <?php if ($especiales > 0): ?><span class="muted" style="font-size:.85rem;">Gastos especiales: <?= dinero($especiales) ?> (se restan de la ganancia en Reportes)</span><?php endif; ?>
     <?php foreach (['activos' => 'En el rancho', 'vendidos' => 'Vendidos', 'muertos' => 'Muertos (perdida)', 'todos' => 'Todos'] as $k => $l): ?>
         <a href="<?= BASE_URL ?>/costos?estado=<?= $k ?>" class="btn btn-sm <?= $estado === $k ? 'btn-primary' : 'btn-secondary' ?>"><?= $l ?></a>
     <?php endforeach; ?>
@@ -64,14 +64,14 @@ $sinRepartir = gastosGeneralesSinRepartir();
     <div class="table-header"><h2>Costo por bovino (<?= count($bovinos) ?>)</h2></div>
     <?php if ($bovinos): ?>
     <table>
-        <thead><tr><th>Arete</th><th>Corral</th><th>Estado</th><th>Peso</th><th>Compra</th><th>Alimento</th><th>Medicina</th><th>Otros</th><th>Total</th><th>$/kg</th><th>$/kg ganado</th><th></th></tr></thead>
+        <thead><tr><th>Arete</th><th>Corral</th><th>Estado</th><th>Peso</th><th>Compra</th><th>Alimento</th><th>Medicina</th><th>Total</th><th>$/kg</th><th>$/kg ganado</th><th></th></tr></thead>
         <tbody>
         <?php foreach ($bovinos as $b):
-            $c = $costos[$b['id']] ?? ['compra'=>0,'alimentacion'=>0,'veterinario'=>0,'otros'=>0,'total'=>0];
+            $c = $costos[$b['id']] ?? ['compra'=>0,'alimentacion'=>0,'veterinario'=>0,'total'=>0];
             $peso = (float)$b['peso_actual'];
             $ganado = $peso - (float)$b['peso_entrada'];
             $costoKg = $peso > 0 ? $c['total'] / $peso : null;
-            $produccion = $c['alimentacion'] + $c['veterinario'] + $c['otros'];
+            $produccion = $c['alimentacion'] + $c['veterinario'];
             $costoKgGanado = $ganado > 0 ? $produccion / $ganado : null; ?>
             <tr>
                 <td><strong><?= h($b['id_siniiga']) ?></strong></td>
@@ -81,7 +81,6 @@ $sinRepartir = gastosGeneralesSinRepartir();
                 <td><?= dinero($c['compra']) ?></td>
                 <td><?= dinero($c['alimentacion']) ?></td>
                 <td><?= dinero($c['veterinario']) ?></td>
-                <td><?= dinero($c['otros']) ?></td>
                 <td><strong><?= dinero($c['total']) ?></strong></td>
                 <td><?= $costoKg !== null ? dinero($costoKg) : '-' ?></td>
                 <td><?= $costoKgGanado !== null ? dinero($costoKgGanado) : '-' ?></td>
@@ -93,9 +92,8 @@ $sinRepartir = gastosGeneralesSinRepartir();
     <?php else: ?><div style="padding:40px;text-align:center;color:var(--tenue);">Sin resultados.</div><?php endif; ?>
 </div>
 <p style="color:var(--tenue);font-size:0.85rem;margin-top:10px;">
-    $/kg = total invertido entre el peso actual. $/kg ganado = (alimento + medicina + otros) entre los kilos ganados desde la entrada.
-    La comida servida a un corral se reparte entre los animales que estaban en el corral ese dia.
-    Otros = gastos del animal + su parte de los gastos generales del rancho (repartidos entre los animales que habia ese dia).
+    $/kg = total invertido entre el peso actual. $/kg ganado = (alimento + medicina) entre los kilos ganados desde la entrada.
+    La comida servida a un corral se reparte entre los animales que estaban en el corral ese día. Las compras de alimento y medicamento se van sumando solas.
 </p>
 
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

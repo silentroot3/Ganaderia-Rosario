@@ -23,17 +23,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exigirCSRF();
         $dietas = dietasActivas($db);
         $actual = $db->query("SELECT corral_id, dieta_id FROM corral_dietas WHERE activa = 1")->fetchAll(PDO::FETCH_KEY_PAIR);
-        $n = 0;
+        $n = 0; $conv = [];
+        $nombres = $db->query("SELECT id, nombre FROM corrales_todos")->fetchAll(PDO::FETCH_KEY_PAIR);
         $db->beginTransaction();
         foreach ((array)($_POST['dieta'] ?? []) as $cid => $did) {
             $cid = (int)$cid; $did = (int)$did;
             if (!$did || !isset($dietas[$did]) || (int)($actual[$cid] ?? 0) === $did) continue;
-            asignarDietaCorral($db, $cid, $did, $_SESSION['user_id']);
+            $c = cambiarDietaCorral($db, $cid, $did, $_SESSION['user_id']);
+            $conv[] = ($nombres[$cid] ?? "#$cid") . ': ' . ($c['anterior'] ? "{$c['anterior']} " . number_format($c['antes'], 0) . ' kg/dia → ' : '')
+                    . "{$c['nueva']} " . number_format($c['despues'], 0) . ' kg/dia';
             $n++;
         }
         $db->commit();
         if ($n) registrarLog($_SESSION['user_id'], 'dieta_corral', "$n corrales con dieta nueva");
-        header('Location: ' . BASE_URL . '/alimentacion/corrales?msg=' . urlencode($n ? "$n corral(es) con dieta nueva" : 'Sin cambios'));
+        header('Location: ' . BASE_URL . '/alimentacion/corrales?msg=' . urlencode($n ? "Dieta nueva desde hoy " . date('d/m/Y') . ". " . implode(' | ', $conv) : 'Sin cambios'));
         exit;
     } catch (Exception $e) {
         if ($db->inTransaction()) $db->rollBack();
@@ -50,6 +53,9 @@ $corrales = $db->query("
            (SELECT cd.fecha_asignacion FROM corral_dietas cd WHERE cd.corral_id = c.id AND cd.activa = 1 ORDER BY cd.id DESC LIMIT 1) AS desde
     FROM corrales c ORDER BY c.ocupacion_actual = 0, c.es_recepcion DESC, c.es_hospital, c.es_venta, c.nombre
 ")->fetchAll(PDO::FETCH_ASSOC);
+// Ultimo cambio de dieta de cada corral (conversion de la comida diaria)
+$hist = [];
+foreach ($db->query("SELECT cd.* FROM corral_dietas cd WHERE cd.activa = 1 AND cd.kg_dia_antes IS NOT NULL AND cd.dieta_anterior_id IS NOT NULL") as $x) $hist[(int)$x['corral_id']] = $x;
 $sinFijar = 0;
 foreach ($corrales as $c) if ($c['ocupacion_actual'] > 0 && !$c['dieta_id']) $sinFijar++;
 
@@ -63,13 +69,14 @@ require_once __DIR__ . '/../../includes/header.php';
 
 <div class="page-actions">
     <a href="<?= BASE_URL ?>/alimentacion" class="btn btn-secondary">&larr; Alimentación</a>
-    <a href="<?= BASE_URL ?>/alimentacion/repartir" class="btn btn-primary">Repartir comida</a>
+    <a href="<?= BASE_URL ?>/alimentacion/repartir" class="btn btn-primary">Itinerario de hoy</a>
 </div>
 
-<div class="alert alert-info alert-fija">
-    Cada corral come <strong>siempre la misma dieta</strong> hasta que tú la cambies aquí. Así se prepara una sola mezcla por dieta y se reparte a todos sus corrales.
-    <?php if ($sinFijar): ?><br><strong><?= $sinFijar ?> corral(es) con animales no tienen dieta fija</strong>: mientras tanto se usa la de su etapa (marcada como sugerida).<?php endif; ?>
+<?php if ($sinFijar): ?>
+<div class="alert alert-error alert-fija">
+    <strong><?= $sinFijar ?> corral(es) con animales no tienen dieta: NO se pueden alimentar</strong> hasta que les asignes una (se marca la sugerida por su etapa).
 </div>
+<?php endif; ?>
 
 <form method="POST" class="table-container">
     <?= csrfField() ?>
@@ -80,22 +87,25 @@ require_once __DIR__ . '/../../includes/header.php';
         <?php foreach ($corrales as $c): $r = $raciones[(int)$c['id']] ?? null; $sug = $r['sugerida'] ?? null; ?>
             <tr<?= $c['ocupacion_actual'] > 0 ? '' : ' class="fila-vacia"' ?>>
                 <td><strong><?= h($c['nombre']) ?></strong>
-                    <?= $c['es_hospital'] ? ' <span class="chip chip-rojo">Hospital</span>' : '' ?><?= $c['es_recepcion'] ? ' <span class="chip chip-azul">Recepción</span>' : '' ?><?= $c['es_venta'] ? ' <span class="chip chip-gris">Venta</span>' : '' ?></td>
+                    <?= $c['es_hospital'] ? ' <span class="chip chip-rojo">Cuarentena</span>' : '' ?><?= $c['es_recepcion'] ? ' <span class="chip chip-azul">Recepción</span>' : '' ?><?= $c['es_venta'] ? ' <span class="chip chip-gris">Venta</span>' : '' ?></td>
                 <td><?= (int)$c['ocupacion_actual'] ?: '<span class="muted">vacío</span>' ?></td>
                 <td><?= h($r['categoria'] ?? '—') ?></td>
                 <td>
                     <?php if ($puede): ?>
                     <select name="dieta[<?= $c['id'] ?>]" style="min-width:170px;">
-                        <option value="">— Sin dieta fija —</option>
+                        <option value="">— Sin dieta (no se alimenta) —</option>
                         <?php foreach ($dietas as $d): ?>
                             <option value="<?= $d['id'] ?>" <?= (int)$c['dieta_id'] === (int)$d['id'] ? 'selected' : '' ?>><?= h($d['nombre']) ?><?= $sug && !$c['dieta_id'] && $sug['id'] == $d['id'] ? ' (sugerida)' : '' ?></option>
                         <?php endforeach; ?>
                     </select>
                     <?php else: ?><?= h($dietas[$c['dieta_id']]['nombre'] ?? '—') ?><?php endif; ?>
-                    <?php if (!$c['dieta_id'] && $c['ocupacion_actual'] > 0 && $sug): ?><br><small class="muted">usa <?= h($sug['nombre']) ?> por su etapa</small><?php endif; ?>
+                    <?php if (!$c['dieta_id'] && $c['ocupacion_actual'] > 0): ?><br><small style="color:#dc3545;font-weight:600;">Sin dieta: no se puede alimentar<?= $sug ? '. Sugerida: ' . h($sug['nombre']) : '' ?></small><?php endif; ?>
                 </td>
                 <td class="muted"><?= $c['desde'] ? fechaCorta($c['desde']) : '—' ?></td>
-                <td><?= $r ? number_format($r['kg_servir'], 0) . ' kg <small class="muted">(' . $r['kg_manana'] . ' + ' . $r['kg_tarde'] . ')</small>' : '—' ?></td>
+                <td><?php if ($r && $r['dieta']): ?><?= number_format($r['kg_servir'], 0) ?> kg <small class="muted">(<?= $r['kg_manana'] ?> + <?= $r['kg_tarde'] ?>)</small>
+                    <?php elseif ($r && $sug): $cs = calcularRacion((float)$r['peso_total'], (float)$sug['porcentaje_peso']); ?><span class="muted">con <?= h($sug['nombre']) ?> serían <?= number_format($cs['total'], 0) ?> kg</span>
+                    <?php else: ?>—<?php endif; ?>
+                    <?php if (!empty($hist[$c['id']])): $hx = $hist[$c['id']]; ?><br><small class="muted">Antes <?= number_format($hx['kg_dia_antes'], 0) ?> kg/día → <?= number_format($hx['kg_dia_despues'], 0) ?> kg/día</small><?php endif; ?></td>
             </tr>
         <?php endforeach; ?>
         </tbody>

@@ -25,7 +25,7 @@ if ($q !== '') { $where[] = "b.id_siniiga LIKE ?"; $params[] = "%$q%"; }
 $sqlWhere = $where ? 'WHERE ' . implode(' AND ', $where) : '';
 
 $stmt = $db->prepare("
-    SELECT b.id, b.id_siniiga, b.sexo, b.raza, b.categoria, b.edad_meses, b.estado, b.peso_entrada, b.en_hospital, c.nombre AS corral,
+    SELECT b.id, b.id_siniiga, b.sexo, b.raza, b.categoria, b.edad_meses, b.fecha_edad, b.created_at, b.estado, b.peso_entrada, b.en_hospital, c.nombre AS corral,
            COALESCE((SELECT p.peso FROM pesajes p WHERE p.bovino_id = b.id ORDER BY p.fecha DESC, p.id DESC LIMIT 1), b.peso_entrada) AS peso_actual,
            EXISTS (SELECT 1 FROM tratamientos t WHERE t.bovino_id = b.id AND t.fecha_fin_retiro >= CURDATE()) AS en_retiro
     FROM bovinos b LEFT JOIN corrales c ON c.id = b.corral_id
@@ -50,7 +50,7 @@ $activos = 0; foreach ($conteo as $e => $n) if (!in_array($e, ['vendido','muerto
 <form method="GET" style="display:flex;gap:10px;margin-bottom:20px;flex-wrap:wrap;">
     <input type="text" name="q" value="<?= h($q) ?>" placeholder="Buscar arete" style="padding:8px;border:1px solid var(--linea);border-radius:6px;">
     <select name="estado" style="padding:8px;border:1px solid var(--linea);border-radius:6px;">
-        <?php foreach (['activos' => 'En el rancho', 'todos' => 'Todos', 'en_corral' => 'En corral', 'en_cuarentena' => 'Cuarentena / hospital', 'recibido' => 'Sin corral', 'vendido' => 'Vendidos', 'muerto' => 'Muertos', 'devuelto' => 'Devueltos'] as $k => $l): ?>
+        <?php foreach (['activos' => 'En el rancho', 'todos' => 'Todos', 'en_corral' => 'En corral', 'en_cuarentena' => 'Cuarentena', 'recibido' => 'Sin corral', 'vendido' => 'Vendidos', 'muerto' => 'Muertos', 'devuelto' => 'Devueltos'] as $k => $l): ?>
             <option value="<?= $k ?>" <?= $estado === $k ? 'selected' : '' ?>><?= $l ?></option><?php endforeach; ?>
     </select>
     <select name="sexo" style="padding:8px;border:1px solid var(--linea);border-radius:6px;"><option value="">Ambos sexos</option><option value="M" <?= $sexo === 'M' ? 'selected' : '' ?>>Machos</option><option value="H" <?= $sexo === 'H' ? 'selected' : '' ?>>Hembras</option></select>
@@ -71,8 +71,8 @@ $activos = 0; foreach ($conteo as $e => $n) if (!in_array($e, ['vendido','muerto
                 <td><?= $b['sexo'] === 'M' ? 'Macho' : 'Hembra' ?></td>
                 <td><?= h($b['raza']) ?></td>
                 <td><?= h($b['categoria']) ?></td>
-                <td><?= $b['edad_meses'] ? (int)$b['edad_meses'] . ' m' : '-' ?></td>
-                <td><?= h($b['corral']) ?><?= $b['en_hospital'] ? ' ' . pill('Hospital', 'var(--f-rojo)', 'var(--t-rojo)') : '' ?></td>
+                <td><?= $b['edad_meses'] !== null ? (in_array($b['estado'], ['vendido','muerto','devuelto'], true) ? (int)$b['edad_meses'] . ' m' : edadMesesHoy($b['edad_meses'], $b['fecha_edad']) . ' m') : '-' ?></td>
+                <td><?= h($b['corral']) ?><?= $b['en_hospital'] ? ' ' . pill('Cuarentena', 'var(--f-rojo)', 'var(--t-rojo)') : '' ?></td>
                 <td><?= $b['peso_actual'] !== null ? number_format($b['peso_actual'], 1) : '-' ?></td>
                 <td><?= pillEstado($b['estado']) ?><?= $b['en_retiro'] ? ' ' . pill('Retiro', 'var(--f-amarillo)', 'var(--t-amarillo)') : '' ?></td>
                 <td style="white-space:nowrap;"><a class="btn btn-secondary btn-sm" href="<?= BASE_URL ?>/trazabilidad/ver?arete=<?= h($b['id_siniiga']) ?>">Hoja de vida</a>

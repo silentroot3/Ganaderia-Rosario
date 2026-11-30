@@ -15,52 +15,80 @@ require_once __DIR__ . '/../../includes/ui.php';
 
 $db = Database::getInstance()->getConnection();
 $puede = Permisos::puedeCrear('alimentacion');
-$pedir = Permisos::puedeCrear('solicitudes');
+$pedir = Permisos::esAdmin();   // el admin pide directo al proveedor; el alimentador solo ve el aviso
 $cfg = configComidas();
 $hor = horarioActual();
 
 $pron = pronosticoAlimento($db);
 revisarAlertasAlimento($db, $pron);
 
-$plan = ['mañana' => planReparto($db, 'mañana'), 'tarde' => planReparto($db, 'tarde')];
-$estadoComida = [];
-foreach ($plan as $h => $p) {
-    $pend = 0; $serv = 0;
-    foreach ($p as $g) foreach ($g['corrales'] as $c) $c['ya'] > 0 ? $serv++ : $pend++;
-    $estadoComida[$h] = ['pend' => $pend, 'serv' => $serv, 'kg' => array_sum(array_column($p, 'pendiente'))];
-}
+$it = ['mañana' => itinerarioComida($db, date('Y-m-d'), 'mañana'), 'tarde' => itinerarioComida($db, date('Y-m-d'), 'tarde')];
+$estadoComida = ['mañana' => resumenItinerario($it['mañana']), 'tarde' => resumenItinerario($it['tarde'])];
 $raciones = racionesCorrales($db);
-$sinFijar = count(array_filter($raciones, fn($r) => !$r['dieta']));
+$sinDieta = array_filter($raciones, fn($r) => !$r['dieta']);
 $kgDia = array_sum(array_column($raciones, 'kg_servir'));
 $porPedir = array_filter($pron, fn($p) => in_array($p['estado'], ['pedir', 'urgente'], true));
 $mezcla = kgMezclaPorDieta($db);
 $dietas = dietasActivas($db);
+// Pedidos de alimento en camino: el alimentador solo marca cuando llegan
+$enCamino = $db->query("SELECT s.*, i.nombre AS item FROM solicitudes_compra s JOIN ingredientes i ON i.id = s.ingrediente_id
+                        WHERE s.tipo = 'alimento' AND s.estado = 'pedida' ORDER BY s.fecha_llegada_estimada IS NULL, s.fecha_llegada_estimada")->fetchAll(PDO::FETCH_ASSOC);
 ?>
 
+<div class="accesos" style="margin-bottom:18px;">
+    <a href="<?= BASE_URL ?>/alimentacion/repartir"><?= icono('alimento') ?> Itinerario de hoy</a>
+    <a href="<?= BASE_URL ?>/alimentacion/corrales"><?= icono('corral') ?> Dieta de cada corral</a>
+    <a href="<?= BASE_URL ?>/alimentacion/control"><?= icono('solicitud') ?> Control de comidas</a>
+    <a href="<?= BASE_URL ?>/alimentacion/mezclas"><?= icono('reporte') ?> Mezclas preparadas</a>
+    <a href="<?= BASE_URL ?>/alimentacion/inventario"><?= icono('proveedor') ?> Bodega</a>
+    <a href="<?= BASE_URL ?>/alimentacion/entradas"><?= icono('reporte') ?> Historial de entradas</a>
+    <a href="<?= BASE_URL ?>/alimentacion/dietas"><?= icono('medicina') ?> Recetas</a>
+</div>
+
+<?php if ($sinDieta): ?>
+<div class="alert alert-error alert-fija">
+    <strong><?= count($sinDieta) ?> corral(es) con animales sin dieta no se pueden alimentar:</strong>
+    <?= h(implode(', ', array_map(fn($c) => $c['nombre'], $sinDieta))) ?>. <a href="<?= BASE_URL ?>/alimentacion/corrales"><strong>Asignar dieta</strong></a>
+</div>
+<?php endif; ?>
+
+<?php if ($enCamino): ?>
+<div class="table-container">
+    <div class="table-header"><div><h2>Alimento en camino</h2><small class="muted">Ten listo el almacén. Cuando llegue, solo marca "Ya llegó".</small></div></div>
+    <table>
+        <thead><tr><th>Ingrediente</th><th>Cantidad</th><th>Llega</th><th>Proveedor</th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($enCamino as $e): ?>
+            <tr><td><strong><?= h($e['item']) ?></strong></td><td><?= number_format($e['cantidad'], 0) ?> <?= h($e['unidad'] ?: 'kg') ?></td>
+                <td><?= $e['fecha_llegada_estimada'] ? fechaCorta($e['fecha_llegada_estimada']) . ($e['fecha_llegada_estimada'] < date('Y-m-d') ? ' <span class="chip chip-rojo">atrasado</span>' : ($e['fecha_llegada_estimada'] === date('Y-m-d') ? ' <span class="chip chip-azul">hoy</span>' : '')) : '<span class="muted">sin fecha</span>' ?></td>
+                <td><?= h($e['proveedor_destino'] ?: '—') ?></td>
+                <td><?php if ($puede || Permisos::esAdmin()): ?>
+                    <form method="POST" action="<?= BASE_URL ?>/solicitudes" onsubmit="return confirm('¿Ya llegó <?= h($e['item']) ?>? Se suma a la bodega.');">
+                        <?= csrfField() ?><input type="hidden" name="id" value="<?= $e['id'] ?>"><input type="hidden" name="accion" value="llego"><input type="hidden" name="volver" value="alimentacion">
+                        <button class="btn btn-primary btn-sm">Ya llegó</button>
+                    </form><?php endif; ?></td></tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+</div>
+<?php endif; ?>
+
 <div class="pasos">
-    <a class="paso" href="<?= BASE_URL ?>/alimentacion/corrales">
-        <span class="paso-n">1</span>
-        <div><strong>Dieta de cada corral</strong>
-            <small><?= count($raciones) ?> corrales con animales<?= $sinFijar ? " · <b class='txt-rojo'>$sinFijar sin dieta fija</b>" : ' · todas fijas' ?></small></div>
+    <?php foreach (['mañana', 'tarde'] as $hx): $e = $estadoComida[$hx]; ?>
+    <a class="paso <?= $hx === $hor && $e['pendientes'] ? 'paso-activo' : '' ?>" href="<?= BASE_URL ?>/alimentacion/repartir?horario=<?= urlencode($hx) ?>">
+        <span class="paso-n"><?= $hx === 'mañana' ? 'M' : 'T' ?></span>
+        <div><strong>Comida de la <?= $hx === 'mañana' ? 'mañana' : 'tarde-noche' ?> · <?= h($cfg['hora'][$hx]) ?></strong>
+            <small><?= $e['pendientes'] ? $e['pendientes'] . ' corral(es) por servir · ' . number_format($e['kg'], 0) . ' kg' : 'Todos los corrales servidos' ?><?= $e['tarde'] ? " · <b class='txt-rojo'>{$e['tarde']} a destiempo</b>" : '' ?></small></div>
     </a>
-    <a class="paso" href="<?= BASE_URL ?>/alimentacion/mezclas">
-        <span class="paso-n">2</span>
-        <div><strong>Preparar mezcla</strong>
-            <small><?= number_format(array_sum($mezcla), 0) ?> kg listos<?= array_sum($mezcla) > 0 ? ' (lo que sobra se reparte primero)' : '' ?></small></div>
-    </a>
-    <a class="paso <?= $estadoComida[$hor]['pend'] ? 'paso-activo' : '' ?>" href="<?= BASE_URL ?>/alimentacion/repartir">
-        <span class="paso-n">3</span>
-        <div><strong>Repartir comida de la <?= h($hor) ?></strong>
-            <small><?= $estadoComida[$hor]['pend'] ? $estadoComida[$hor]['pend'] . ' corral(es) por servir · ' . number_format($estadoComida[$hor]['kg'], 0) . ' kg' : 'Todos los corrales servidos' ?></small></div>
-    </a>
+    <?php endforeach; ?>
 </div>
 
 <div class="stats-grid">
     <?php foreach (['mañana', 'tarde'] as $h): $e = $estadoComida[$h]; ?>
-    <div class="stat-card <?= $e['pend'] ? 'yellow' : 'green' ?>">
+    <div class="stat-card <?= $e['pendientes'] ? 'yellow' : 'green' ?>">
         <div class="stat-label">Comida de la <?= $h ?> · <?= h($cfg['hora'][$h]) ?></div>
-        <div class="stat-value"><?= $e['serv'] ?>/<?= $e['serv'] + $e['pend'] ?></div>
-        <div class="stat-desc">corrales servidos<?= $e['pend'] ? ' · faltan ' . number_format($e['kg'], 0) . ' kg' : '' ?></div>
+        <div class="stat-value"><?= $e['servidos'] ?>/<?= $e['servidos'] + $e['pendientes'] ?></div>
+        <div class="stat-desc">corrales servidos<?= $e['pendientes'] ? ' · faltan ' . number_format($e['kg'], 0) . ' kg' : '' ?></div>
     </div>
     <?php endforeach; ?>
     <div class="stat-card"><div class="stat-label">Comida al día</div><div class="stat-value"><?= number_format($kgDia, 0) ?></div><div class="stat-desc">kg para todos los corrales</div></div>
@@ -92,6 +120,8 @@ $dietas = dietasActivas($db);
                     <?php if ($p['dias'] !== null): ?>
                         <strong style="color:<?= $color ?>"><?= $p['dias'] >= 365 ? 'más de un año' : number_format(floor($p['dias'])) . ' días' ?></strong>
                         <div class="barra-dias"><span style="width:<?= round($pct) ?>%;background:<?= $color ?>"></span></div>
+                        <?php if (!empty($p['bajo_minimo'])): ?><small style="color:var(--rojo)">Bodega bajo el mínimo</small>
+                        <?php elseif (!empty($p['casi_minimo'])): ?><small style="color:#d97706">Bodega casi en el mínimo (<?= number_format($p['stock'] - $p['minimo'], 0) ?> kg arriba)</small><?php endif; ?>
                     <?php else: ?>—<?php endif; ?>
                 </td>
                 <td><?= $p['se_acaba'] && $p['dias'] < 365 ? fechaCorta($p['se_acaba']) : '—' ?></td>
@@ -103,7 +133,7 @@ $dietas = dietasActivas($db);
                             <a class="btn btn-sm <?= $p['estado'] === 'urgente' ? 'btn-danger' : 'btn-primary' ?>"
                                href="<?= BASE_URL ?>/solicitudes/crear?tipo=alimento&id=<?= $p['id'] ?>&cantidad=<?= $p['pedir_kg'] ?>&urgencia=<?= $p['estado'] === 'urgente' ? 'urgente' : 'alta' ?>&motivo=<?= urlencode('Alcanza para ' . floor($p['dias']) . ' dias. Pedido para ' . $p['cubrir'] . ' dias de consumo.') ?>">
                                Pedir <?= number_format($p['pedir_kg'], 0) ?> kg</a>
-                        <?php else: ?><span class="chip chip-rojo">Pedir <?= number_format($p['pedir_kg'], 0) ?> kg</span><?php endif; ?>
+                        <?php else: ?><span class="chip chip-rojo">Faltará pronto · ya se avisó al administrador</span><?php endif; ?>
                     <?php else: ?><span class="muted">—</span><?php endif; ?>
                 </td>
             </tr>
@@ -130,12 +160,7 @@ $dietas = dietasActivas($db);
     </table>
 </div>
 
-<div class="accesos">
-    <a href="<?= BASE_URL ?>/alimentacion/control"><?= icono('solicitud') ?> Control de comidas</a>
-    <a href="<?= BASE_URL ?>/alimentacion/inventario"><?= icono('proveedor') ?> Bodega y entradas</a>
-    <a href="<?= BASE_URL ?>/alimentacion/entradas"><?= icono('reporte') ?> Historial de entradas</a>
-    <?php if ($puede): ?><a href="<?= BASE_URL ?>/alimentacion/registrar"><?= icono('alimento') ?> Servir un solo corral</a><?php endif; ?>
-</div>
+
 
 <style>
 .pasos { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 20px; }

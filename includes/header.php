@@ -24,8 +24,10 @@ if (isset($modulo)) {
 $titulo = $titulo ?? 'Panel';
 $totalAlertas = 0;
 try {
-    $stmt = Database::getInstance()->getConnection()->prepare("SELECT COUNT(*) FROM alertas WHERE leida = 0 AND (rol_destino = ? OR rol_destino IS NULL)");
-    $stmt->execute([$_SESSION['rol'] ?? '']);
+    // Las alertas personales (usuario_destino) solo las cuenta su dueno
+    $stmt = Database::getInstance()->getConnection()->prepare("SELECT COUNT(*) FROM alertas WHERE atendida = 0 AND (rol_destino = ? OR rol_destino IS NULL)
+                                                               AND (usuario_destino IS NULL OR usuario_destino = ?)");
+    $stmt->execute([$_SESSION['rol'] ?? '', (int)($_SESSION['user_id'] ?? 0)]);
     $totalAlertas = (int)$stmt->fetchColumn();
 } catch (Exception $e) {
     // Silencioso

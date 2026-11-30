@@ -44,7 +44,7 @@ $nombresMes = ['01'=>'Ene','02'=>'Feb','03'=>'Mar','04'=>'Abr','05'=>'May','06'=
     <div class="stat-card green"><div class="stat-label">Ingresos</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($t['ingreso']) ?></div><div class="stat-desc">Sin IVA</div></div>
     <div class="stat-card yellow"><div class="stat-label">Costo de lo vendido</div><div class="stat-value" style="font-size:1.5rem;"><?= dinero($t['costo']) ?></div></div>
     <div class="stat-card purple"><div class="stat-label">Ganancia neta</div><div class="stat-value" style="font-size:1.5rem;color:<?= $rent['neta'] >= 0 ? '#0b4f86' : '#dc3545' ?>;"><?= dinero($rent['neta']) ?></div>
-        <div class="stat-desc">Gastos generales ya repartidos en cada animal<?= $rent['perdidas'] > 0 ? ' · menos ' . dinero($rent['perdidas']) . ' por muertes' : '' ?><?= $rent['generales'] > 0 ? ' · menos ' . dinero($rent['generales']) . ' sin repartir' : '' ?></div></div>
+        <div class="stat-desc">Costo por animal = compra + alimento + medicina<?= $rent['perdidas'] > 0 ? ' · menos ' . dinero($rent['perdidas']) . ' por muertes' : '' ?><?= $rent['generales'] > 0 ? ' · menos ' . dinero($rent['generales']) . ' sin repartir' : '' ?></div></div>
 </div>
 
 <?php if ($rent['meses']): ?>
@@ -89,14 +89,14 @@ $nombresMes = ['01'=>'Ene','02'=>'Feb','03'=>'Mar','04'=>'Abr','05'=>'May','06'=
     <div class="table-header"><h2>Rentabilidad por animal (<?= $t['cabezas'] ?>)</h2></div>
     <?php if ($rent['filas']): ?>
     <table>
-        <thead><tr><th>Fecha</th><th>Folio</th><th>Arete</th><th>Peso final</th><th>Ingreso</th><th>Compra</th><th>Alimento</th><th>Medicina</th><th>Otros</th><th>Costo</th><th>Ganancia</th><th>Margen</th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Folio</th><th>Arete</th><th>Peso final</th><th>Ingreso</th><th>Compra</th><th>Alimento</th><th>Medicina</th><th>Costo</th><th>Ganancia</th><th>Margen</th></tr></thead>
         <tbody>
         <?php foreach ($rent['filas'] as $f): ?>
             <tr>
                 <td><?= fechaCorta($f['fecha']) ?></td><td><?= h($f['folio']) ?></td>
                 <td><a href="<?= BASE_URL ?>/trazabilidad/ver?arete=<?= h($f['id_siniiga']) ?>"><?= h($f['id_siniiga']) ?></a></td>
                 <td><?= number_format($f['peso_final'], 1) ?></td><td><?= dinero($f['subtotal']) ?></td>
-                <td><?= dinero($f['c_compra']) ?></td><td><?= dinero($f['c_alimentacion']) ?></td><td><?= dinero($f['c_veterinario']) ?></td><td><?= dinero($f['c_otros']) ?></td>
+                <td><?= dinero($f['c_compra']) ?></td><td><?= dinero($f['c_alimentacion']) ?></td><td><?= dinero($f['c_veterinario']) ?></td>
                 <td><?= dinero($f['costo']) ?></td>
                 <td style="font-weight:700;color:<?= $f['ganancia'] >= 0 ? '#28a745' : '#dc3545' ?>;"><?= dinero($f['ganancia']) ?></td>
                 <td><?= $f['margen'] !== null ? number_format($f['margen'], 1) . '%' : '-' ?></td>
@@ -105,7 +105,7 @@ $nombresMes = ['01'=>'Ene','02'=>'Feb','03'=>'Mar','04'=>'Abr','05'=>'May','06'=
         </tbody>
         <tfoot><tr style="font-weight:700;background:var(--suave);">
             <td colspan="3">TOTAL</td><td><?= number_format($t['kilos'], 1) ?></td><td><?= dinero($t['ingreso']) ?></td>
-            <td><?= dinero($t['compra']) ?></td><td><?= dinero($t['alimentacion']) ?></td><td><?= dinero($t['veterinario']) ?></td><td><?= dinero($t['otros']) ?></td>
+            <td><?= dinero($t['compra']) ?></td><td><?= dinero($t['alimentacion']) ?></td><td><?= dinero($t['veterinario']) ?></td>
             <td><?= dinero($t['costo']) ?></td><td><?= dinero($t['ganancia']) ?></td><td><?= $t['costo'] > 0 ? number_format($t['ganancia'] / $t['costo'] * 100, 1) . '%' : '-' ?></td>
         </tr></tfoot>
     </table>

@@ -113,8 +113,18 @@ function crearSesionUsuario($usuario) {
     // Generar token de sesión
     $token = generarToken();
 
-    // Guardar sesión en BD
     $db = Database::getInstance();
+
+    // UNA SOLA SESION POR USUARIO: al entrar se cierran las sesiones que la cuenta tenga abiertas
+    // en otros equipos/navegadores. El otro equipo vera "tu cuenta se abrio en otro dispositivo".
+    $db->execute("UPDATE sesiones SET activo = 0 WHERE usuario_id = ? AND activo = 1", [$usuario['id']]);
+    // Limpieza: las sesiones cerradas solo se guardan 7 dias (sirven para mostrar el aviso)
+    $db->execute("DELETE FROM sesiones WHERE activo = 0 AND fecha_ultima_actividad < DATE_SUB(NOW(), INTERVAL 7 DAY)");
+
+    // Nuevo ID de sesion PHP (evita fijacion de sesion)
+    if (session_status() === PHP_SESSION_ACTIVE) session_regenerate_id(true);
+
+    // Guardar sesión en BD
     $db->execute(
         "INSERT INTO sesiones (usuario_id, token, ip, user_agent)
          VALUES (?, ?, ?, ?)",

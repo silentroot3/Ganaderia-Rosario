@@ -5,6 +5,7 @@
 
 require_once __DIR__ . '/../../includes/config.php';
 require_once __DIR__ . '/../../includes/ui.php';
+require_once __DIR__ . '/../../includes/asignacion_corrales.php';   // corralCuarentena()
 
 if (!isset($_SESSION['user_id'])) {
     header('Location: ' . BASE_URL . '/login');
@@ -55,19 +56,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new Exception('Debe indicar el motivo');
         }
         
-        // Buscar hospital disponible
-        $stmt = $db->query("
-            SELECT * FROM corrales
-            WHERE es_hospital = 1
-              AND estado != 'Mantenimiento'
-              AND ocupacion_actual < capacidad_maxima
-            ORDER BY ocupacion_actual ASC
-            LIMIT 1
-        ");
-        $hospital = $stmt->fetch(PDO::FETCH_ASSOC);
+        // Buscar corral de cuarentena disponible
+        $hospital = corralCuarentena($db, $bovino['sexo']);   // cuarentena del mismo sexo
         
         if (!$hospital) {
-            throw new Exception('No hay hospital con espacio disponible');
+            throw new Exception('No hay corral de cuarentena con espacio disponible');
         }
         
         $db->beginTransaction();
@@ -115,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             INSERT INTO alertas (tipo, mensaje, bovino_id, rol_destino)
             VALUES ('animal_enfermo', ?, ?, 'veterinario')
         ")->execute([
-            "Bovino " . $bovino['id_siniiga'] . " enviado a hospital: " . $motivo,
+            "Bovino " . $bovino['id_siniiga'] . " enviado a cuarentena: " . $motivo,
             $bovino_id
         ]);
         
@@ -151,7 +144,7 @@ require_once __DIR__ . '/../../includes/header.php';
     
     <div style="padding: 20px; background: var(--f-rojo); border-left: 4px solid #dc3545;">
         <p style="margin: 0; color: var(--t-rojo);">
-            <strong>Atencion:</strong> Este bovino sera enviado al hospital. El veterinario lo atendera y decidira cuando darle de alta.
+            <strong>Atencion:</strong> Este bovino sera enviado a cuarentena. El veterinario lo atendera y decidira cuando darle de alta.
         </p>
     </div>
     

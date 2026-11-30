@@ -9,6 +9,7 @@ $accion = 'ver';
 
 require_once __DIR__ . '/../../includes/header.php';
 require_once __DIR__ . '/../../includes/categorizacion.php';
+require_once __DIR__ . '/../../includes/ui.php';
 
 $db = Database::getInstance()->getConnection();
 
@@ -19,10 +20,12 @@ if (!$recepcion_id) {
 }
 
 $stmt = $db->prepare("
-    SELECT r.*, p.nombre AS proveedor_nombre, 
+    SELECT r.*, COALESCE(p.nombre, c.origen_nombre) AS proveedor_nombre, p.telefono AS proveedor_tel,
+           c.folio AS compra_folio, c.numero_reemo, c.origen_upp, c.origen_municipio, c.origen_estado, c.fecha_compra,
            u.nombre AS usuario_nombre, u.apellido AS usuario_apellido
     FROM recepciones r
-    LEFT JOIN proveedores p ON r.proveedor_id = p.id
+    LEFT JOIN compras c ON c.id = r.compra_id
+    LEFT JOIN proveedores p ON p.id = COALESCE(r.proveedor_id, c.proveedor_id)
     LEFT JOIN usuarios u ON r.usuario_id = u.id
     WHERE r.id = ?
 ");
@@ -101,6 +104,7 @@ $archivoGenerado = $_GET['archivo'] ?? null;
         </div>
         <div>
             <a href="<?= BASE_URL ?>/recepcion" class="btn btn-secondary">Volver</a>
+            <a href="<?= BASE_URL ?>/recepcion/hoja?id=<?= $recepcion_id ?>" target="_blank" class="btn btn-primary">Hoja de recepción (imprimir)</a>
             <?php if (Permisos::puedeCrear('recepcion') && $recepcion['estado'] !== 'completado'): ?>
                 <a href="<?= BASE_URL ?>/recepcion/bovinos?id=<?= $recepcion_id ?>" class="btn btn-primary">
                     Registrar Bovinos
@@ -121,9 +125,17 @@ $archivoGenerado = $_GET['archivo'] ?? null;
     
     <div style="padding: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 15px;">
         <div style="padding: 12px; background: var(--suave); border-radius: 6px;">
-            <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;">Proveedor</div>
+            <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;">Rancho de origen</div>
             <div style="font-size: 1rem; margin-top: 4px;"><?= htmlspecialchars($recepcion['proveedor_nombre'] ?? 'N/A') ?></div>
+            <?php if ($recepcion['origen_municipio'] || $recepcion['proveedor_tel']): ?><div style="font-size:.8rem;color:var(--tenue);"><?= htmlspecialchars(trim(($recepcion['origen_municipio'] ?? '') . ($recepcion['origen_estado'] ? ', ' . $recepcion['origen_estado'] : ''), ', ')) ?><?= $recepcion['proveedor_tel'] ? ' · Tel. ' . htmlspecialchars($recepcion['proveedor_tel']) : '' ?></div><?php endif; ?>
         </div>
+        <?php if (!empty($recepcion['compra_folio'])): ?>
+        <div style="padding: 12px; background: var(--suave); border-radius: 6px;">
+            <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;">Compra</div>
+            <div style="font-size: 1rem; margin-top: 4px;"><?= htmlspecialchars($recepcion['compra_folio']) ?></div>
+            <div style="font-size:.8rem;color:var(--tenue);"><?= $recepcion['numero_reemo'] ? 'REEMO ' . htmlspecialchars($recepcion['numero_reemo']) . ' · ' : '' ?><?= $recepcion['origen_upp'] ? 'UPP ' . htmlspecialchars($recepcion['origen_upp']) : '' ?></div>
+        </div>
+        <?php endif; ?>
         <?php if (!empty($recepcion['transporte'])): ?>
         <div style="padding: 12px; background: var(--suave); border-radius: 6px;">
             <div style="font-size: 0.75rem; color: var(--tenue); text-transform: uppercase; font-weight: 600;">Transporte</div>
@@ -231,7 +243,7 @@ $archivoGenerado = $_GET['archivo'] ?? null;
                 <td><strong><?= htmlspecialchars($b['id_siniiga']) ?></strong></td>
                 <td><?= $b['sexo'] === 'M' ? 'M' : 'H' ?></td>
                 <td><?= htmlspecialchars($b['raza'] ?? 'N/A') ?></td>
-                <td><?= $b['edad_meses'] ? $b['edad_meses'] . ' meses' : 'N/A' ?></td>
+                <td><?= textoEdad($b['edad_meses'], $b['fecha_edad'] ?? null) ?></td>
                 <td><?= number_format($b['peso_entrada'], 1) ?> kg</td>
                 <td>
                     <?php if (($b['categoria'] ?? 'Sin clasificar') === 'Sin clasificar'): ?>
@@ -247,7 +259,7 @@ $archivoGenerado = $_GET['archivo'] ?? null;
                         <span style="color: var(--tenue);">-</span>
                     <?php elseif (!empty($b['en_hospital'])): ?>
                         <span class="badge-rol badge-recepcionista">
-                            <?= htmlspecialchars($b['corral_nombre'] ?? 'HOSPITAL') ?>
+                            <?= htmlspecialchars($b['corral_nombre'] ?? 'CUARENTENA') ?>
                         </span>
                     <?php else: ?>
                         <span class="badge-rol badge-admin">
@@ -261,7 +273,7 @@ $archivoGenerado = $_GET['archivo'] ?? null;
                     <?php elseif ($b['estado'] === 'devuelto'): ?>
                         <strong style="color: var(--tenue);">DEVUELTO</strong>
                     <?php elseif (!empty($b['en_hospital'])): ?>
-                        <strong style="color: #dc3545;">Hospital</strong>
+                        <strong style="color: #dc3545;">Cuarentena</strong>
                     <?php elseif (!empty($b['llego_enfermo'])): ?>
                         <strong style="color: #b26a00;">Llego enfermo</strong>
                     <?php else: ?>

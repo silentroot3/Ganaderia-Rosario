@@ -5,6 +5,9 @@
 // ============================================
 
 require_once __DIR__ . '/../../includes/config.php';
+// Medicar se hace en un solo lugar: la Agenda de medicamento del veterinario
+header('Location: ' . BASE_URL . '/sanidad/agenda');
+exit;
 require_once __DIR__ . '/../../includes/tratamientos_lib.php';
 require_once __DIR__ . '/../../includes/ui.php';
 

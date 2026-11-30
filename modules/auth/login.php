@@ -95,6 +95,11 @@ $page_title = 'Iniciar Sesión';
                 <?php if (isset($_GET['timeout'])): ?>
                     <div class="aviso aviso-info">Tu sesión expiró. Vuelve a iniciar sesión.</div>
                 <?php endif; ?>
+                <?php if (isset($_GET['otra_sesion'])): ?>
+                    <div class="aviso aviso-error">Se cerró tu sesión porque tu cuenta se abrió en otro equipo o el administrador la cerró. Solo se permite una sesión por usuario.</div>
+                <?php elseif (isset($_GET['session_expired'])): ?>
+                    <div class="aviso aviso-info">Tu sesión expiró. Vuelve a iniciar sesión.</div>
+                <?php endif; ?>
                 <?php if (isset($_GET['registered'])): ?>
                     <div class="aviso aviso-ok">Registro exitoso. Ya puedes iniciar sesión.</div>
                 <?php endif; ?>

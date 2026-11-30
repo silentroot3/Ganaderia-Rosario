@@ -12,12 +12,13 @@ $accion = 'ver';
 require_once __DIR__ . '/../../includes/header.php';
 require_once __DIR__ . '/../../includes/ui.php';
 require_once __DIR__ . '/../../includes/alertas_lib.php';
+require_once __DIR__ . '/../../includes/asignacion_corrales.php';
 
 $db = Database::getInstance()->getConnection();
 
 $filtroSexo = in_array($_GET['sexo'] ?? '', ['M', 'H'], true) ? $_GET['sexo'] : '';
 
-// Bovinos por clasificar: en un corral de recepcion (RECEP) o sin corral, y fuera del hospital
+// Bovinos por clasificar: en un corral de recepcion (RECEP) o sin corral, y fuera de cuarentena
 $sql = "
     SELECT b.*, co.nombre AS corral_nombre,
            r.folio AS folio_recepcion,
@@ -63,7 +64,7 @@ if ($buscar !== '') {
     $encontrados = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
-// Corrales destino con espacio (sin hospital, venta ni recepcion)
+// Corrales destino con espacio (sin cuarentena, venta ni recepcion)
 $corralesDisponibles = $db->query("
     SELECT * FROM corrales
     WHERE estado != 'Mantenimiento' AND es_hospital = 0 AND es_venta = 0 AND es_recepcion = 0
@@ -90,6 +91,7 @@ $porPesar = $db->query("
 ?>
 <div class="barra-pesar">
     <a href="<?= BASE_URL ?>/clasificacion/pesar" class="btn btn-primary">Volver a pesar un corral</a>
+    <a href="<?= BASE_URL ?>/clasificacion/repesajes" class="btn btn-secondary">Repesajes y movimientos</a>
     <?php if ($porPesar): ?>
         <span><strong><?= array_sum(array_column($porPesar, 'n')) ?> animales</strong> llevan <?= $diasPesar ?> dias o mas sin pesarse:</span>
         <?php foreach ($porPesar as $pp): ?><a class="chip-pesar" href="<?= BASE_URL ?>/clasificacion/pesar?corral=<?= $pp['id'] ?>"><?= h($pp['nombre']) ?> · <?= $pp['n'] ?></a><?php endforeach; ?>
@@ -97,6 +99,32 @@ $porPesar = $db->query("
         <span style="color:#28a745;font-weight:600;">Todos los corrales estan pesados (cada <?= $diasPesar ?> dias)</span>
     <?php endif; ?>
 </div>
+<?php
+// Bovinos cuya categoria ya no corresponde a su edad (ej. Becerro que ya cumplio 12 meses)
+$fueraEdad = 0;
+foreach ($db->query("SELECT categoria, edad_meses, fecha_edad FROM bovinos
+                     WHERE estado NOT IN ('vendido', 'muerto', 'devuelto') AND edad_meses > 0
+                       AND categoria IN ('" . implode("','", array_keys(RANGOS_EDAD_CATEGORIA)) . "')") as $r) {
+    if (!categoriaValidaPorEdad($r['categoria'], edadMesesHoy($r['edad_meses'], $r['fecha_edad']))) $fueraEdad++;
+}
+?>
+<?php
+// Bovinos que no estan en su corral (peso, sexo, cuarentena por sexo) o que ya van a venta rapida
+$planRe = planReacomodo($db);
+$nVR = count(array_filter($planRe['mover'], fn($m) => $m['venta_rapida']));
+?>
+<?php if ($planRe['mover']): ?>
+<div class="alert alert-info" style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    <span><strong><?= count($planRe['mover']) ?> bovino(s)</strong> no estan en el corral que les toca<?= $nVR ? " (<strong>$nVR</strong> llevan " . diasParaVentaRapida() . ' dias o mas sin ganar peso: a venta rapida)' : '' ?>.</span>
+    <a href="<?= BASE_URL ?>/clasificacion/reacomodar" class="btn btn-primary">Reacomodar corrales</a>
+</div>
+<?php endif; ?>
+<?php if ($fueraEdad): ?>
+<div class="alert alert-error" style="margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    <span><strong><?= $fueraEdad ?> bovino(s)</strong> tienen una categoria que ya no corresponde a su edad.</span>
+    <a href="<?= BASE_URL ?>/clasificacion/por-edad" class="btn btn-primary">Revisar y corregir</a>
+</div>
+<?php endif; ?>
 <style>
 .barra-pesar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:20px; }
 .chip-pesar { background:var(--f-amarillo); color:var(--t-amarillo); border:1px solid var(--linea); border-radius:14px; padding:4px 12px; font-weight:600; text-decoration:none; font-size:0.85rem; transition:transform .15s; }
@@ -111,7 +139,7 @@ $porPesar = $db->query("
     </div>
 
     <div class="stat-card yellow">
-        <div class="stat-label">En hospital</div>
+        <div class="stat-label">En cuarentena</div>
         <div class="stat-value"><?= $totalEnHospital ?></div>
         <div class="stat-desc">Solo entran ya clasificados</div>
     </div>
@@ -165,7 +193,7 @@ $porPesar = $db->query("
                     <?php endif; ?>
                 </td>
                 <td><?= $b['sexo'] === 'M' ? 'Macho' : 'Hembra' ?></td>
-                <td><?= $b['edad_meses'] ? $b['edad_meses'] . ' meses' : '-' ?></td>
+                <td><?= textoEdad($b['edad_meses'], $b['fecha_edad'] ?? null) ?></td>
                 <td><?= $b['peso_entrada'] ? number_format($b['peso_entrada'], 1) . ' kg' : '-' ?></td>
                 <td><?= htmlspecialchars($b['corral_nombre'] ?? 'Sin corral') ?></td>
                 <td><?= htmlspecialchars($b['proveedor'] ?? '-') ?></td>
@@ -204,9 +232,9 @@ $porPesar = $db->query("
                     <td><strong style="font-family: monospace;"><?= htmlspecialchars($b['id_siniiga']) ?></strong></td>
                     <td><?= $b['sexo'] === 'M' ? 'Macho' : 'Hembra' ?></td>
                     <td><?= ($b['categoria'] ?? 'Sin clasificar') === 'Sin clasificar' ? '<span style="color:#b26a00;font-weight:600;">Sin clasificar</span>' : htmlspecialchars($b['categoria']) ?></td>
-                    <td><?= $b['edad_meses'] ? $b['edad_meses'] . ' meses' : '-' ?></td>
+                    <td><?= textoEdad($b['edad_meses'], $b['fecha_edad'] ?? null) ?></td>
                     <td><?= $b['peso_entrada'] ? number_format($b['peso_entrada'], 1) . ' kg' : '-' ?></td>
-                    <td><?= htmlspecialchars($b['corral_nombre'] ?? 'Sin corral') ?><?= $b['en_hospital'] ? ' (hospital)' : '' ?></td>
+                    <td><?= htmlspecialchars($b['corral_nombre'] ?? 'Sin corral') ?><?= $b['en_hospital'] ? ' (cuarentena)' : '' ?></td>
                     <td>
                         <?php if ($b['en_hospital']): ?>
                             <small style="color: var(--tenue);">El veterinario debe darlo de alta</small>

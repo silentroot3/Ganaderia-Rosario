@@ -3,7 +3,8 @@ RewriteEngine On
 # Bloquear .git, .gitignore y archivos de ejemplo/respaldo desde el navegador
 RewriteRule (^|/)\.git(/|$|ignore) - [F,L]
 RewriteRule \.(bak[^/]*|sql)$ - [F,L]
-RewriteRule ^includes/config\.example\.php$ - [F,L]
+# Nada de includes/ se abre desde el navegador (solo lo usan las paginas desde PHP)
+RewriteRule ^includes/ - [F,L]
 RewriteBase /
 
 # ============================================
@@ -14,6 +15,7 @@ RewriteRule ^recepcion/?$ modules/recepcion/index.php [L,QSA]
 RewriteRule ^recepcion/crear/?$ modules/recepcion/crear.php [L,QSA]
 RewriteRule ^recepcion/bovinos/?$ modules/recepcion/bovinos.php [L,QSA]
 RewriteRule ^recepcion/detalle/?$ modules/recepcion/detalle.php [L,QSA]
+RewriteRule ^recepcion/hoja/?$ modules/recepcion/hoja.php [L,QSA]
 RewriteRule ^recepcion/exportar/?$ modules/recepcion/exportar.php [L,QSA]
 RewriteRule ^recepcion/compras/?$               modules/recepcion/compras.php [L,QSA]
 RewriteRule ^recepcion/recibir-compra/?$        modules/recepcion/recibir-compra.php [L,QSA]
@@ -29,6 +31,7 @@ RewriteRule ^sanidad/alta/?$            modules/sanidad/alta.php [L,QSA]
 RewriteRule ^sanidad/historial/?$       modules/sanidad/historial.php [L,QSA]
 RewriteRule ^sanidad/tratamiento/?$     modules/sanidad/tratamiento.php [L,QSA]
 RewriteRule ^sanidad/dosis/?$           modules/sanidad/dosis.php [L,QSA]
+RewriteRule ^sanidad/agenda/?$          modules/sanidad/agenda.php [L,QSA]
 
 
 
@@ -73,6 +76,9 @@ RewriteRule ^clasificacion/?$                modules/clasificacion/index.php [L,
 RewriteRule ^clasificacion/asignar/?$        modules/clasificacion/asignar.php [L,QSA]
 RewriteRule ^clasificacion/enviar-vet/?$     modules/clasificacion/enviar-vet.php [L,QSA]
 RewriteRule ^clasificacion/pesar/?$          modules/clasificacion/pesar.php [L,QSA]
+RewriteRule ^clasificacion/repesajes/?$      modules/clasificacion/repesajes.php [L,QSA]
+RewriteRule ^clasificacion/por-edad/?$       modules/clasificacion/por-edad.php [L,QSA]
+RewriteRule ^clasificacion/reacomodar/?$     modules/clasificacion/reacomodar.php [L,QSA]
 
 
 
@@ -128,6 +134,11 @@ RewriteRule ^ventas/detalle/?$            modules/ventas/detalle.php [L,QSA]
 RewriteRule ^ventas/cancelar/?$           modules/ventas/cancelar.php [L,QSA]
 RewriteRule ^ventas/precios/?$            modules/ventas/precios.php [L,QSA]
 RewriteRule ^ventas/descuentos/?$         modules/ventas/descuentos.php [L,QSA]
+RewriteRule ^ventas/catalogo/?$           modules/ventas/catalogo.php [L,QSA]
+RewriteRule ^ventas/carrito/?$            modules/ventas/carrito.php [L,QSA]
+RewriteRule ^ventas/autorizar/?$          modules/ventas/autorizar.php [L,QSA]
+RewriteRule ^ventas/guia/?$               modules/ventas/guia.php [L,QSA]
+RewriteRule ^ventas/hoja/?$               modules/ventas/hoja.php [L,QSA]
 
 RewriteRule ^reportes/exportar/?$         modules/reportes/exportar.php [L,QSA]
 

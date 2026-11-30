@@ -39,7 +39,7 @@ if ($rol === 'admin') {
         $stmt = $db->query("SELECT COUNT(*) FROM bovinos WHERE estado NOT IN ('vendido','muerto','devuelto')");
         $stats['bovinos_activos'] = $stmt->fetchColumn();
         
-        // Bovinos en hospital
+        // Bovinos en cuarentena
         $stmt = $db->query("SELECT COUNT(*) FROM bovinos WHERE en_hospital = 1");
         $stats['en_hospital'] = $stmt->fetchColumn();
         
@@ -62,8 +62,8 @@ if ($rol === 'admin') {
         ");
         $stats['tratamientos_activos'] = $stmt->fetchColumn();
         
-        // Alertas sin leer
-        $stmt = $db->query("SELECT COUNT(*) FROM alertas WHERE leida = 0");
+        // Alertas sin atender
+        $stmt = $db->query("SELECT COUNT(*) FROM alertas WHERE atendida = 0");
         $stats['alertas_nuevas'] = $stmt->fetchColumn();
         
     } catch (Exception $e) {
@@ -108,7 +108,7 @@ if ($rol === 'recepcionista') {
 // --- VETERINARIO ---
 if ($rol === 'veterinario') {
     try {
-        // Bovinos en hospital (LO MAS IMPORTANTE)
+        // Bovinos en cuarentena (LO MAS IMPORTANTE)
         $stmt = $db->query("SELECT COUNT(*) FROM bovinos WHERE en_hospital = 1");
         $stats['en_hospital'] = $stmt->fetchColumn();
         
@@ -206,12 +206,11 @@ if ($rol === 'alimentador') {
 try {
     $stmt = $db->prepare("
         SELECT * FROM alertas 
-        WHERE leida = 0 
-          AND (rol_destino = ? OR rol_destino IS NULL OR rol_destino = '')
-        ORDER BY created_at DESC
+        WHERE atendida = 0 AND " . sqlAlertasVisibles() . "
+        ORDER BY leida, created_at DESC
         LIMIT 5
     ");
-    $stmt->execute([$rol]);
+    $stmt->execute([$rol, (int)$_SESSION['user_id']]);
     $alertas = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {
     error_log("Error alertas: " . $e->getMessage());
@@ -269,7 +268,7 @@ try {
         </div>
         
         <div class="stat-card" style="border-left-color: #dc3545;">
-            <div class="stat-label">En hospital</div>
+            <div class="stat-label">En cuarentena</div>
             <div class="stat-value"><?= $stats['en_hospital'] ?? 0 ?></div>
             <div class="stat-desc">Bajo atencion</div>
         </div>
@@ -329,7 +328,7 @@ try {
     <?php elseif ($rol === 'veterinario'): ?>
     
         <div class="stat-card" style="border-left-color: #dc3545; border-left-width: 6px;">
-            <div class="stat-label">Bovinos en hospital</div>
+            <div class="stat-label">Bovinos en cuarentena</div>
             <div class="stat-value"><?= $stats['en_hospital'] ?? 0 ?></div>
             <div class="stat-desc">
                 <?php if (($stats['en_hospital'] ?? 0) > 0): ?>
@@ -395,26 +394,25 @@ try {
         </div>
         
     <?php elseif ($rol === 'vendedor'):
-        $listos = (int)$db->query("SELECT COUNT(*) FROM bovinos b WHERE b.estado = 'en_corral' AND b.en_hospital = 0
-            AND NOT EXISTS (SELECT 1 FROM tratamientos t WHERE t.bovino_id = b.id AND t.fecha_fin_retiro >= CURDATE())")->fetchColumn();
-        $enVenta = (int)$db->query("SELECT COUNT(*) FROM bovinos b JOIN corrales c ON c.id = b.corral_id WHERE c.es_venta = 1 AND b.estado = 'en_corral'")->fetchColumn();
+        require_once __DIR__ . '/../../includes/ventas_lib.php';
+        limpiarCarritos($db);
+        $uidV = (int)$_SESSION['user_id'];
+        $enVenta = (int)$db->query("SELECT COUNT(*) FROM bovinos b JOIN corrales c ON c.id = b.corral_id LEFT JOIN carrito_venta cv ON cv.bovino_id = b.id
+                                    WHERE " . sqlVendible() . " AND cv.bovino_id IS NULL")->fetchColumn();
+        $listos = (int)$db->query("SELECT COUNT(*) FROM carrito_venta WHERE usuario_id = $uidV AND venta_id IS NULL")->fetchColumn();
+        $porAut = (int)$db->query("SELECT COUNT(*) FROM ventas WHERE usuario_id = $uidV AND estado = 'por_autorizar'")->fetchColumn();
         $descAut = (int)$db->query("SELECT COUNT(*) FROM solicitudes_descuento WHERE estado = 'aprobada' AND usuario_id = " . (int)$_SESSION['user_id'])->fetchColumn();
         $descPend = (int)$db->query("SELECT COUNT(*) FROM solicitudes_descuento WHERE estado = 'pendiente' AND usuario_id = " . (int)$_SESSION['user_id'])->fetchColumn(); ?>
 
         <div class="stat-card green" style="border-left-width: 6px;">
-            <div class="stat-label">En corrales de venta</div>
+            <div class="stat-label">Disponibles en venta</div>
             <div class="stat-value"><?= $enVenta ?></div>
-            <div class="stat-desc"><a href="<?= BASE_URL ?>/ventas/precios" style="color:var(--t-verde);font-weight:600;">Ver precios por corral</a></div>
+            <div class="stat-desc"><a href="<?= BASE_URL ?>/ventas/catalogo" style="color:var(--t-verde);font-weight:600;">Ver corrales y precio por kg</a></div>
         </div>
         <div class="stat-card blue">
-            <div class="stat-label">Listos para venta</div>
+            <div class="stat-label">Mi carrito</div>
             <div class="stat-value"><?= $listos ?></div>
-            <div class="stat-desc"><a href="<?= BASE_URL ?>/ventas/crear" style="font-weight:600;">Nueva venta</a></div>
-        </div>
-        <div class="stat-card yellow">
-            <div class="stat-label">Descuentos</div>
-            <div class="stat-value"><?= $descAut ?></div>
-            <div class="stat-desc">autorizados · <?= $descPend ?> esperando respuesta · <a href="<?= BASE_URL ?>/ventas/descuentos">ver</a></div>
+            <div class="stat-desc"><a href="<?= BASE_URL ?>/ventas/carrito" style="font-weight:600;">Abrir carrito</a><?= $porAut ? ' · ' . $porAut . ' venta esperando autorizacion' : '' ?></div>
         </div>
 
     <?php elseif ($rol === 'alimentador'): ?>
@@ -518,7 +516,7 @@ try {
                 <div class="accion-ico"><?= icono('salud', 22) ?></div>
                 <div>
                     <div style="font-weight: 600;">Atender Bovinos</div>
-                    <div style="font-size: 0.85rem; color: var(--tenue);">Bovinos en hospital</div>
+                    <div style="font-size: 0.85rem; color: var(--tenue);">Bovinos en cuarentena</div>
                 </div>
             </a>
             
@@ -546,7 +544,7 @@ try {
                 <div class="accion-ico"><?= icono('grafica', 22) ?></div>
                 <div>
                     <div style="font-weight: 600;">Registrar Pesajes</div>
-                    <div style="font-size: 0.85rem; color: var(--tenue);">Pesaje y GDP</div>
+                    <div style="font-size: 0.85rem; color: var(--tenue);">Pesaje y ganancia diaria de peso</div>
                 </div>
             </a>
             

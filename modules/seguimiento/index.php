@@ -10,10 +10,11 @@ $accion = 'ver';
 require_once __DIR__ . '/../../includes/header.php';
 require_once __DIR__ . '/../../includes/ui.php';
 require_once __DIR__ . '/../../includes/alertas_lib.php';
+require_once __DIR__ . '/../../includes/rendimiento_lib.php';
 
 $db = Database::getInstance()->getConnection();
 $corral_id = (int)($_GET['corral_id'] ?? 0);
-$diasAlerta = (int)(function_exists('configValor') ? configValor('alerta_dias_sin_pesar', 14) : 14);
+$diasAlerta = (int)(function_exists('configValor') ? configValor('alerta_dias_sin_pesar', 15) : 15);
 
 $params = [];
 $filtro = '';
@@ -36,6 +37,9 @@ $bovinos = $stmt->fetchAll();
 
 $corrales = $db->query("SELECT id, nombre FROM corrales WHERE es_hospital = 0 AND es_venta = 0 ORDER BY nombre")->fetchAll();
 
+$bajos = bovinosBajoRendimiento($db);
+if (Permisos::esAdmin()) avisarBajoRendimiento($db, $bajos);
+$verCostos = puedeVerPrecios();
 $sumGdp = 0; $nGdp = 0; $sinPesar = 0;
 foreach ($bovinos as $b) {
     if ($b['gdp_ultimo'] !== null) { $sumGdp += (float)$b['gdp_ultimo']; $nGdp++; }
@@ -45,7 +49,7 @@ foreach ($bovinos as $b) {
 
 <div class="stats-grid" style="margin-bottom:25px;">
     <div class="stat-card blue"><div class="stat-label">Bovinos en seguimiento</div><div class="stat-value"><?= count($bovinos) ?></div></div>
-    <div class="stat-card green"><div class="stat-label">GDP promedio</div><div class="stat-value"><?= $nGdp ? number_format($sumGdp / $nGdp, 2) : '-' ?></div><div class="stat-desc">kg por dia (ultimo pesaje)</div></div>
+    <div class="stat-card green"><div class="stat-label">Ganancia diaria de peso (promedio)</div><div class="stat-value"><?= $nGdp ? number_format($sumGdp / $nGdp, 2) : '-' ?></div><div class="stat-desc">kg por dia (ultimo pesaje)</div></div>
     <div class="stat-card yellow"><div class="stat-label">Sin pesar (<?= $diasAlerta ?>+ d)</div><div class="stat-value"><?= $sinPesar ?></div></div>
 </div>
 
@@ -61,11 +65,36 @@ foreach ($bovinos as $b) {
     </form>
 </div>
 
+<?php if ($bajos): ?>
+<div class="table-container" id="bajo-rendimiento" style="border-left:4px solid #dc3545;">
+    <div class="table-header"><div><h2>No están ganando peso (<?= count($bajos) ?>)</h2>
+        <small class="muted">Posible sacrificio o venta rápida: solo generan gasto. Ganancia mínima: <?= number_format((float)configValor('ganancia_minima_kg', 0.40), 2) ?> kg al día.</small></div></div>
+    <div style="overflow-x:auto;">
+    <table>
+        <thead><tr><th>Arete</th><th>Corral</th><th>Categoría</th><th>Días en el rancho</th><th>Peso entrada → actual</th><th>Ganancia diaria de peso</th><th>Motivo</th><?php if ($verCostos): ?><th>Invertido</th><?php endif; ?><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($bajos as $b): ?>
+            <tr>
+                <td><strong><?= h($b['id_siniiga']) ?></strong></td><td><?= h($b['corral']) ?></td><td><?= h($b['categoria']) ?></td>
+                <td><?= (int)$b['dias_rancho'] ?></td>
+                <td><?= number_format($b['peso_entrada'], 0) ?> → <?= number_format($b['peso_actual'], 0) ?> kg</td>
+                <td style="color:#dc3545;font-weight:700;"><?= number_format($b['ganancia_promedio'], 2) ?> kg/día</td>
+                <td><?= h($b['motivo']) ?></td>
+                <?php if ($verCostos): ?><td><?= dinero($b['invertido']) ?></td><?php endif; ?>
+                <td><a class="btn btn-secondary btn-sm" href="<?= BASE_URL ?>/trazabilidad/ver?arete=<?= h($b['id_siniiga']) ?>">Ficha</a></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    </div>
+</div>
+<?php endif; ?>
+
 <div class="table-container">
-    <div class="table-header"><h2>Peso y ganancia diaria</h2></div>
+    <div class="table-header"><h2>Peso y ganancia diaria de peso</h2></div>
     <?php if ($bovinos): ?>
     <table>
-        <thead><tr><th>Arete</th><th>Corral</th><th>Categoria</th><th>Peso entrada</th><th>Peso actual</th><th>Ganado</th><th>GDP (kg/dia)</th><th>Ultimo pesaje</th><th></th></tr></thead>
+        <thead><tr><th>Arete</th><th>Corral</th><th>Categoria</th><th>Peso entrada</th><th>Peso actual</th><th>Ganado</th><th>Ganancia diaria de peso</th><th>Ultimo pesaje</th><th></th></tr></thead>
         <tbody>
         <?php foreach ($bovinos as $b):
             $actual = $b['peso_actual'] ?? $b['peso_entrada'];
@@ -77,7 +106,7 @@ foreach ($bovinos as $b) {
                 <td><?= $b['peso_entrada'] !== null ? number_format($b['peso_entrada'], 1) : '-' ?></td>
                 <td><strong><?= $actual !== null ? number_format($actual, 1) : '-' ?></strong></td>
                 <td style="color:<?= $ganado !== null && $ganado < 0 ? '#dc3545' : '#28a745' ?>;"><?= $ganado !== null ? ($ganado >= 0 ? '+' : '') . number_format($ganado, 1) : '-' ?></td>
-                <td><?= $b['gdp_ultimo'] !== null ? number_format($b['gdp_ultimo'], 3) : '-' ?></td>
+                <td><?= $b['gdp_ultimo'] !== null ? number_format($b['gdp_ultimo'], 2) . ' kg/día' : '-' ?></td>
                 <td>
                     <?php if ($b['fecha_ultimo']): ?><?= fechaCorta($b['fecha_ultimo']) ?><?php else: ?><span style="color:var(--tenue);">Nunca</span><?php endif; ?>
                     <?php if ($b['dias_sin_pesar'] >= $diasAlerta): ?> <?= pill($b['dias_sin_pesar'] . ' d', 'var(--f-amarillo)', 'var(--t-amarillo)') ?><?php endif; ?>

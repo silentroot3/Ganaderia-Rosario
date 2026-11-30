@@ -95,7 +95,8 @@ function racionesCorrales($db, ?array $dietas = null) {
     foreach ($filas as &$f) {
         $f['sugerida'] = dietaSugerida($dietas, $f['categoria'], (bool)$f['es_hospital']);
         $f['dieta'] = $dietas[$f['dieta_asignada_id']] ?? null;
-        $usar = $f['dieta'] ?? $f['sugerida'];
+        // Un corral SIN dieta asignada no se alimenta: hay que asignarle una (la sugerida solo se muestra como ayuda)
+        $usar = $f['dieta'];
         $r = calcularRacion((float)$f['peso_total'], $usar ? (float)$usar['porcentaje_peso'] : 0);
         $f['kg_dia'] = $r['kg_dia'];
         $f['kg_manana'] = $r['mañana'];
@@ -395,10 +396,18 @@ function pronosticoAlimento($db) {
         $min = (float)$i['minimo'];
         $dias = $d > 0 ? max(0, ($ef - $min) / $d) : null;
         $estado = $d <= 0 ? 'sin_uso' : ($dias <= 3 ? 'urgente' : ($dias <= $aviso ? 'pedir' : 'ok'));
+        // Ya esta en/bajo el minimo: se marca aunque ninguna dieta lo use hoy
+        $yaBajo = $min > 0 && (float)$i['stock'] <= $min;
+        if ($yaBajo) $estado = 'urgente';
+        // La bodega sola (sin contar la mezcla preparada) ya esta casi en el minimo: hay que pedir
+        $casiMin = !$yaBajo && $d > 0 && $min > 0 && ((float)$i['stock'] - $min) <= $d * $aviso;
+        if ($casiMin && $estado === 'ok') $estado = 'pedir';
         $out[$id] = $i + [
             'diario' => $d, 'en_mezcla' => round($enMezcla[$id] ?? 0, 1), 'efectivo' => round($ef, 1),
             'dias' => $dias, 'se_acaba' => $dias !== null ? date('Y-m-d', strtotime('+' . (int)floor($dias) . ' day')) : null,
-            'pedir_kg' => $d > 0 ? max(0, ceil(($d * $cubrir + $min - $ef) / 100) * 100) : 0,
+            'pedir_kg' => $d > 0 ? max($yaBajo || $casiMin ? 100 : 0, ceil(($d * $cubrir + $min - $ef) / 100) * 100)
+                                 : ($yaBajo ? max(100, ceil(($min - (float)$i['stock']) / 100) * 100) : 0),
+            'bajo_minimo' => $yaBajo, 'casi_minimo' => $casiMin,
             'estado' => $estado, 'pedido' => $pedidos[$id] ?? null, 'aviso' => $aviso, 'cubrir' => $cubrir,
         ];
     }
@@ -414,9 +423,190 @@ function revisarAlertasAlimento($db, ?array $pronostico = null) {
         if (!in_array($p['estado'], ['pedir', 'urgente'], true) || $p['pedido']) continue;
         $ya->execute([$p['id']]);
         if ($ya->fetchColumn()) continue;
-        $msg = ($p['estado'] === 'urgente' ? 'URGENTE: ' : '') . "{$p['nombre']}: en " . max(0, floor($p['dias'])) . " dia(s) llega al minimo de " . number_format($p['minimo'], 0) . " kg (el "
-             . date('d/m', strtotime($p['se_acaba'])) . "). Pide unos " . number_format($p['pedir_kg'], 0) . " kg.";
-        crearAlerta('stock_bajo', $msg, 'alimentador', null, null, $p['id']);
+        if ($p['dias'] === null || $p['bajo_minimo']) {
+            $msg = "URGENTE: {$p['nombre']}: quedan " . number_format($p['stock'], 0) . " kg, ya esta en/bajo el minimo de "
+                 . number_format($p['minimo'], 0) . " kg. Pide unos " . number_format($p['pedir_kg'], 0) . " kg.";
+        } elseif ($p['casi_minimo']) {
+            $msg = "{$p['nombre']}: en bodega quedan " . number_format($p['stock'], 0) . " kg, casi el minimo de "
+                 . number_format($p['minimo'], 0) . " kg (sin contar la mezcla ya preparada). Pide unos " . number_format($p['pedir_kg'], 0) . " kg.";
+        } else {
+            $msg = ($p['estado'] === 'urgente' ? 'URGENTE: ' : '') . "{$p['nombre']}: en " . max(0, floor($p['dias'])) . " dia(s) llega al minimo de " . number_format($p['minimo'], 0) . " kg (el "
+                 . date('d/m', strtotime($p['se_acaba'])) . "). Pide unos " . number_format($p['pedir_kg'], 0) . " kg.";
+        }
+        // Va directo al administrador, que es quien pide al proveedor
         crearAlerta('stock_bajo', $msg, 'admin', null, null, $p['id']);
     }
+}
+
+
+// ======================================================================
+// ITINERARIO DEL DIA (Sprint 9)
+// Por cada comida (mañana / tarde) y cada dieta: se prepara UNA mezcla con lo exacto que toca a todos
+// los corrales de esa dieta; luego el alimentador solo marca cada corral como servido (a tiempo o tarde).
+// A un corral no se le puede dar mas de lo calculado, asi no sobra comida.
+// ======================================================================
+
+/** ¿Se sirvio a tiempo? (antes de la hora de la comida + tolerancia) */
+function comidaATiempo($fecha, $horario, $momento = null) {
+    $cfg = configComidas();
+    $limite = strtotime("$fecha {$cfg['hora'][$horario]}") + $cfg['tolerancia'] * 60;
+    return strtotime($momento ?: date('Y-m-d H:i:s')) <= $limite;
+}
+
+/** Corrales con animales que no tienen dieta: no se pueden alimentar hasta asignarles una */
+function corralesSinDieta($db) {
+    return array_values(array_filter(racionesCorrales($db), fn($r) => !$r['dieta']));
+}
+
+/**
+ * Itinerario de una comida: [dieta_id => ['dieta', 'mezclas' => [...], 'corrales' => [...], 'por_preparar' => kg, 'pendientes' => n]]
+ * Cada corral trae: kg que le toca, si ya esta en una mezcla (linea), si ya se sirvio y si fue a tiempo.
+ */
+function itinerarioComida($db, $fecha, $horario) {
+    $dietas = dietasActivas($db);
+    $lineas = [];
+    $st = $db->prepare("SELECT mc.*, m.dieta_id, m.estado AS mezcla_estado FROM mezcla_corrales mc JOIN mezclas m ON m.id = mc.mezcla_id
+                        WHERE m.fecha_comida = ? AND m.horario = ?");
+    $st->execute([$fecha, $horario]);
+    foreach ($st as $l) $lineas[(int)$l['corral_id']] = $l;
+    // Comidas servidas por fuera del itinerario (registros anteriores)
+    $sueltas = [];
+    $st = $db->prepare("SELECT corral_id, SUM(cantidad_kg) kg, MIN(hora) hora FROM alimentaciones WHERE fecha = ? AND horario = ? GROUP BY corral_id");
+    $st->execute([$fecha, $horario]);
+    foreach ($st as $a) $sueltas[(int)$a['corral_id']] = $a;
+
+    $out = [];
+    foreach (racionesCorrales($db, $dietas) as $r) {
+        if (!$r['dieta']) continue;
+        $did = (int)$r['dieta']['id'];
+        $out[$did] = $out[$did] ?? ['dieta' => $r['dieta'], 'mezclas' => [], 'corrales' => [], 'por_preparar' => 0, 'pendientes' => 0, 'servidos' => 0, 'kg_total' => 0];
+        $l = $lineas[(int)$r['id']] ?? null;
+        $kg = $l ? (float)$l['kg'] : (float)($horario === 'mañana' ? $r['kg_manana'] : $r['kg_tarde']);
+        $servido = $l ? (bool)$l['servido'] : isset($sueltas[(int)$r['id']]);
+        $c = $r + ['kg' => $kg, 'linea' => $l, 'servido' => $servido,
+                   'a_tiempo' => $l && $l['servido'] ? (bool)$l['a_tiempo'] : null,
+                   'hora_servido' => $l['servido_en'] ?? ($sueltas[(int)$r['id']]['hora'] ?? null)];
+        $out[$did]['corrales'][] = $c;
+        $out[$did]['kg_total'] += $kg;
+        if ($servido) $out[$did]['servidos']++;
+        else { $out[$did]['pendientes']++; if (!$l) $out[$did]['por_preparar'] += $kg; }
+    }
+    // Mezclas de esta comida por dieta
+    $st = $db->prepare("SELECT m.*, (m.kg_preparados - m.kg_servidos) AS kg_restantes FROM mezclas m WHERE m.fecha_comida = ? AND m.horario = ? ORDER BY m.id");
+    $st->execute([$fecha, $horario]);
+    foreach ($st as $m) {
+        $did = (int)$m['dieta_id'];
+        if (!isset($out[$did])) $out[$did] = ['dieta' => $dietas[$did] ?? ['id' => $did, 'nombre' => 'Dieta #' . $did, 'receta' => []], 'mezclas' => [], 'corrales' => [], 'por_preparar' => 0, 'pendientes' => 0, 'servidos' => 0, 'kg_total' => 0];
+        $out[$did]['mezclas'][] = $m;
+    }
+    ksort($out);
+    return $out;
+}
+
+/**
+ * Prepara la mezcla de una dieta para una comida: exactamente lo que toca a todos sus corrales que aun no tienen mezcla.
+ * Ej: 5 corrales de Desarrollo -> una sola mezcla con la suma de las 5 raciones.
+ */
+function prepararMezclaComida($db, $dieta_id, $fecha, $horario, $usuario_id) {
+    if (!in_array($horario, ['mañana', 'tarde'], true)) throw new Exception('Solo hay 2 comidas: mañana y tarde');
+    $it = itinerarioComida($db, $fecha, $horario);
+    $g = $it[$dieta_id] ?? null;
+    if (!$g) throw new Exception('Ningun corral tiene esta dieta');
+    $corrales = array_values(array_filter($g['corrales'], fn($c) => !$c['servido'] && !$c['linea'] && $c['kg'] > 0));
+    if (!$corrales) throw new Exception('Todos los corrales de ' . $g['dieta']['nombre'] . ' ya tienen su mezcla de la ' . $horario);
+    $kg = array_sum(array_column($corrales, 'kg'));
+
+    $propia = !$db->inTransaction();
+    if ($propia) $db->beginTransaction();
+    try {
+        $r = prepararMezcla($db, $dieta_id, $kg / 1000, $usuario_id);
+        $db->prepare("UPDATE mezclas SET fecha_comida = ?, horario = ? WHERE id = ?")->execute([$fecha, $horario, $r['id']]);
+        $ins = $db->prepare("INSERT INTO mezcla_corrales (mezcla_id, corral_id, bovinos, peso_corral, kg) VALUES (?, ?, ?, ?, ?)");
+        foreach ($corrales as $c) $ins->execute([$r['id'], $c['id'], (int)$c['bovinos'], (float)$c['peso_total'], $c['kg']]);
+        if ($propia) $db->commit();
+    } catch (Exception $e) {
+        if ($propia && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    return $r + ['kg' => $kg, 'corrales' => count($corrales)];
+}
+
+/** Marca un corral como servido: se le da exactamente lo calculado. Si ya se sirvieron todos, la mezcla se cierra sola (sin sobras). */
+function servirLineaItinerario($db, $linea_id, $usuario_id) {
+    $propia = !$db->inTransaction();
+    if ($propia) $db->beginTransaction();
+    try {
+        $st = $db->prepare("SELECT mc.*, m.dieta_id, m.fecha_comida, m.horario, m.estado FROM mezcla_corrales mc JOIN mezclas m ON m.id = mc.mezcla_id
+                            WHERE mc.id = ? FOR UPDATE");
+        $st->execute([$linea_id]);
+        $l = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$l) throw new Exception('Corral no encontrado en la mezcla');
+        if ($l['servido']) throw new Exception('Ese corral ya se sirvio');
+        if ($l['estado'] !== 'abierta') throw new Exception('La mezcla ya esta cerrada');
+        $aTiempo = comidaATiempo($l['fecha_comida'], $l['horario']) ? 1 : 0;
+        $db->prepare("INSERT INTO alimentaciones (corral_id, dieta_id, mezcla_id, cantidad_kg, kg_esperado, peso_corral, horario, usuario_id, fecha, hora, observaciones)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIME(), ?)")
+           ->execute([$l['corral_id'], $l['dieta_id'], $l['mezcla_id'], $l['kg'], $l['kg'], $l['peso_corral'], $l['horario'], $usuario_id,
+                      $l['fecha_comida'], $aTiempo ? 'Itinerario: a tiempo' : 'Itinerario: a destiempo']);
+        $aid = (int)$db->lastInsertId();
+        $db->prepare("UPDATE mezclas SET kg_servidos = kg_servidos + ? WHERE id = ?")->execute([$l['kg'], $l['mezcla_id']]);
+        $db->prepare("UPDATE mezcla_corrales SET servido = 1, alimentacion_id = ?, a_tiempo = ?, servido_en = NOW(), servido_por = ? WHERE id = ?")
+           ->execute([$aid, $aTiempo, $usuario_id, $linea_id]);
+        $st = $db->prepare("SELECT COUNT(*) FROM mezcla_corrales WHERE mezcla_id = ? AND servido = 0");
+        $st->execute([$l['mezcla_id']]);
+        if (!(int)$st->fetchColumn()) cerrarMezcla($db, $l['mezcla_id'], $usuario_id);
+        if ($propia) $db->commit();
+    } catch (Exception $e) {
+        if ($propia && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    return (bool)$aTiempo;
+}
+
+/** Sirve todos los corrales pendientes de una mezcla */
+function servirMezclaCompleta($db, $mezcla_id, $usuario_id) {
+    $st = $db->prepare("SELECT id FROM mezcla_corrales WHERE mezcla_id = ? AND servido = 0");
+    $st->execute([$mezcla_id]);
+    $ids = $st->fetchAll(PDO::FETCH_COLUMN);
+    if (!$ids) throw new Exception('No hay corrales pendientes en esta mezcla');
+    $db->beginTransaction();
+    try {
+        $a = 0;
+        foreach ($ids as $lid) $a += servirLineaItinerario($db, (int)$lid, $usuario_id) ? 1 : 0;
+        $db->commit();
+    } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    return ['corrales' => count($ids), 'a_tiempo' => $a];
+}
+
+/** Resumen de la comida para tarjetas: corrales servidos / pendientes / tarde */
+function resumenItinerario(array $it) {
+    $r = ['servidos' => 0, 'pendientes' => 0, 'tarde' => 0, 'kg' => 0, 'por_preparar' => 0];
+    foreach ($it as $g) {
+        $r['servidos'] += $g['servidos']; $r['pendientes'] += $g['pendientes']; $r['por_preparar'] += $g['por_preparar'];
+        foreach ($g['corrales'] as $c) { if ($c['a_tiempo'] === false) $r['tarde']++; if (!$c['servido']) $r['kg'] += $c['kg']; }
+    }
+    return $r;
+}
+
+/**
+ * Cambio de dieta de un corral con su conversion: cuanto comia al dia antes y cuanto comera desde hoy.
+ * @return array ['antes' => kg/dia, 'despues' => kg/dia, 'anterior' => nombre dieta anterior]
+ */
+function cambiarDietaCorral($db, $corral_id, $dieta_id, $usuario_id) {
+    $dietas = dietasActivas($db);
+    if (!isset($dietas[$dieta_id])) throw new Exception('Dieta no valida');
+    $st = $db->prepare("SELECT cd.dieta_id FROM corral_dietas cd WHERE cd.corral_id = ? AND cd.activa = 1 ORDER BY cd.id DESC LIMIT 1");
+    $st->execute([$corral_id]);
+    $ant = (int)$st->fetchColumn();
+    $peso = 0;
+    foreach (racionesCorrales($db, $dietas) as $r) if ((int)$r['id'] === (int)$corral_id) $peso = (float)$r['peso_total'];
+    $antes = $ant && isset($dietas[$ant]) ? calcularRacion($peso, (float)$dietas[$ant]['porcentaje_peso'])['total'] : 0;
+    $despues = calcularRacion($peso, (float)$dietas[$dieta_id]['porcentaje_peso'])['total'];
+    $db->prepare("UPDATE corral_dietas SET activa = 0, fecha_fin = NOW() WHERE corral_id = ? AND activa = 1")->execute([$corral_id]);
+    $db->prepare("INSERT INTO corral_dietas (corral_id, dieta_id, dieta_anterior_id, kg_dia_antes, kg_dia_despues, activa, usuario_id) VALUES (?, ?, ?, ?, ?, 1, ?)")
+       ->execute([$corral_id, $dieta_id, $ant ?: null, $antes, $despues, $usuario_id]);
+    return ['antes' => $antes, 'despues' => $despues, 'anterior' => $ant ? ($dietas[$ant]['nombre'] ?? '') : null, 'nueva' => $dietas[$dieta_id]['nombre']];
 }

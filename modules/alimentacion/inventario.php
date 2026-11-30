@@ -31,6 +31,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'minim
             $n++;
         }
         registrarLog($_SESSION['user_id'], 'stock_minimo_alimento', "$n ingredientes");
+        unset($_SESSION['alertas_gen']);   // que las alertas se revisen ya con el nuevo minimo
+        require_once __DIR__ . '/../../includes/dietas_lib.php';
+        try { revisarAlertasAlimento($db); } catch (Exception $e) { error_log('alertas alimento: ' . $e->getMessage()); }
         header('Location: ' . BASE_URL . '/alimentacion/inventario?msg=' . urlencode('Stock minimo guardado'));
         exit;
     } catch (Exception $e) {
@@ -43,7 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['entrada'])) {
     try {
         $ingrediente_id = (int)($_POST['ingrediente_id'] ?? 0);
         $cantidad = (float)($_POST['cantidad'] ?? 0);
-        $precio = (float)($_POST['precio'] ?? 0);
+        // Se captura lo que se compro y cuanto costo en total; el precio por kg se calcula solo (solo el admin ve precios)
+        $precio = puedeVerPrecios() && (float)($_POST['cantidad'] ?? 0) > 0 ? (float)($_POST['costo_total'] ?? 0) / (float)$_POST['cantidad'] : 0;
         $proveedor = trim($_POST['proveedor'] ?? '');
         
         if ($ingrediente_id <= 0 || $cantidad <= 0) {
@@ -54,6 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['entrada'])) {
         $factura = trim($_POST['factura'] ?? '');
         entradaAlimento($ingrediente_id, $cantidad, $precio, $proveedor, $_SESSION['user_id'],
             $factura !== '' ? 'Factura/nota ' . $factura : 'Entrada manual');
+        unset($_SESSION['alertas_gen']);
 
         header('Location: ' . BASE_URL . '/alimentacion/inventario?msg=entrada');
         exit;
@@ -139,11 +144,13 @@ require_once __DIR__ . '/../../includes/header.php';
                 <input type="number" name="cantidad" step="0.01" min="0.01" required
                        style="width: 100%; padding: 8px; border: 1px solid var(--linea); border-radius: 6px;">
             </div>
+            <?php if (puedeVerPrecios()): ?>
             <div>
-                <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">Precio/kg</label>
-                <input type="number" name="precio" step="0.01" min="0"
+                <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">Costo total de la compra</label>
+                <input type="number" name="costo_total" step="0.01" min="0" placeholder="$ lo que pagaste"
                        style="width: 100%; padding: 8px; border: 1px solid var(--linea); border-radius: 6px;">
             </div>
+            <?php endif; ?>
             <div>
                 <label style="display: block; margin-bottom: 5px; font-weight: 600; font-size: 0.85rem;">De donde viene (proveedor)</label>
                 <input type="text" name="proveedor" required list="dl-prov-alimento" autocomplete="off" placeholder="Escribe o elige"

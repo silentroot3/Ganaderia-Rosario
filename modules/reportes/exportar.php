@@ -29,15 +29,15 @@ if ($tipo === 'ventas') {
     }
 } else {
     $r = datosRentabilidad($desde, $hasta);
-    fputcsv($out, ['Fecha', 'Folio', 'Arete', 'Comprador', 'Peso final', 'Precio kg', 'Ingreso', 'Costo compra', 'Costo alimento', 'Costo medicina', 'Otros', 'Costo total', 'Ganancia', 'Margen %'], ';', '"', '\\');
+    fputcsv($out, ['Fecha', 'Folio', 'Arete', 'Comprador', 'Peso final', 'Precio kg', 'Ingreso', 'Costo compra', 'Costo alimento', 'Costo medicina', 'Costo total', 'Ganancia', 'Margen %'], ';', '"', '\\');
     foreach ($r['filas'] as $f) {
         fputcsv($out, [$f['fecha'], celda($f['folio']), celda($f['id_siniiga']), celda($f['comprador']), $f['peso_final'], $f['precio_kg'], $f['subtotal'],
-            $f['c_compra'], $f['c_alimentacion'], $f['c_veterinario'], $f['c_otros'], $f['costo'], $f['ganancia'],
+            $f['c_compra'], $f['c_alimentacion'], $f['c_veterinario'], $f['costo'], $f['ganancia'],
             $f['margen'] !== null ? round($f['margen'], 1) : ''], ';', '"', '\\');
     }
     $t = $r['totales'];
-    fputcsv($out, ['TOTAL', '', '', '', $t['kilos'], '', $t['ingreso'], $t['compra'], $t['alimentacion'], $t['veterinario'], $t['otros'], $t['costo'], $t['ganancia'], ''], ';', '"', '\\');
-    fputcsv($out, ['Gastos generales sin repartir (dias sin animales)', '', '', '', '', '', '', '', '', '', '', $r['generales']], ';', '"', '\\');
+    fputcsv($out, ['TOTAL', '', '', '', $t['kilos'], '', $t['ingreso'], $t['compra'], $t['alimentacion'], $t['veterinario'], $t['costo'], $t['ganancia'], ''], ';', '"', '\\');
+    fputcsv($out, ['Gastos especiales del rancho (se restan de la ganancia)', '', '', '', '', '', '', '', '', '', $r['generales']], ';', '"', '\\');
     fputcsv($out, ['Perdidas por mortalidad (' . count($r['muertes']) . ' cabezas)', '', '', '', '', '', '', '', '', '', '', $r['perdidas']], ';', '"', '\\');
     fputcsv($out, ['GANANCIA NETA', '', '', '', '', '', '', '', '', '', '', '', $r['neta']], ';', '"', '\\');
 }

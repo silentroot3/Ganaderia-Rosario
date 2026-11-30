@@ -55,9 +55,8 @@ function datosRentabilidad($desde, $hasta) {
     }
     unset($f);
 
-    // Los gastos generales ya van repartidos en el costo de cada animal; solo quedan fuera
-    // los de dias en que no habia ningun animal en el rancho
-    $generales = gastosGeneralesSinRepartir($desde, $hasta);
+    // Gastos especiales del rancho (no son de un animal): restan de la ganancia del periodo
+    $generales = gastosEspeciales($desde, $hasta);
     // Animales que murieron en el rancho: todo lo invertido en ellos es perdida
     $muertes = perdidasMortalidad($desde, $hasta);
     $perdidas = array_sum(array_column($muertes, 'costo'));
